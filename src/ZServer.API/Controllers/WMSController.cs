@@ -55,6 +55,7 @@ public class WMSController(
     /// <param name="y"></param>
     /// <param name="buffer"></param>
     /// <param name="bordered"></param>
+    /// <param name="sd">可选的视图比例尺分母；无效时使用请求范围中心计算。</param>
     [HttpGet]
     public async Task GetAsync(
         [StringLength(25), Required] string request,
@@ -73,7 +74,8 @@ public class WMSController(
         [FromQuery(Name = "FORMAT_OPTIONS"), StringLength(100)]
         string formatOptions,
         [StringLength(255)] string exceptions,
-        float x, float y, int featureCount = 1, int buffer = 0, bool bordered = false)
+        float x, float y, int featureCount = 1, int buffer = 0, bool bordered = false,
+        [FromQuery(Name = "SD")] string sd = null)
     {
         // var layerList = layers.Split(',', StringSplitOptions.RemoveEmptyEntries);
         // foreach (var layer in layerList)
@@ -105,7 +107,8 @@ public class WMSController(
                             {
                                 { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
                                 { "Bordered", bordered },
-                                { "Buffer", buffer }
+                                { "Buffer", buffer },
+                                { "SD", sd }
                             });
                     await HttpContext.WriteZServerResponseAsync(response);
                 }
@@ -117,7 +120,8 @@ public class WMSController(
                         {
                             { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
                             { "Bordered", bordered },
-                            { "Buffer", buffer }
+                            { "Buffer", buffer },
+                            { "SD", sd }
                         });
                     if (!result.IsSuccess())
                     {

@@ -13,12 +13,9 @@ public static class GridSetFactory
         20037508.342789244);
 
     /// <summary>
-    /// DPI 96
-    /// 一英寸等于 2.54 厘米、0.0254 米
-    /// 一英寸等于 96 像素
-    /// 则 1 像素等于 0.0254 / 96 米 = 
+    /// OGC 标准渲染像素的尺寸，单位为米。
     /// </summary>
-    public const double DefaultPixelSizeMeter = 0.0254 / 96D;
+    public const double DefaultPixelSizeMeter = 0.00028;
 
     public const int DefaultLevels = 22;
 
@@ -162,7 +159,7 @@ public static class GridSetFactory
             {
                 curGrid.Resolution = resolutions[i];
                 curGrid.ScaleDenominator =
-                    curGrid.Resolution * gridSet.MetersPerUnit / DefaultPixelSizeMeter;
+                    curGrid.Resolution * gridSet.MetersPerUnit / pixelSize;
             }
 
             var mapUnitWidth = tileWidth * curGrid.Resolution;

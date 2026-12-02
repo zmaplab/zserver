@@ -79,22 +79,29 @@ public static partial class Utility
     //     return $"{layerKey}/{tileMatrix}/{tileRow}/{tileCol}";
     // }
 
-    public static int GetDpi(string formatOptions)
+    /// <summary>从 WMS FORMAT_OPTIONS 读取正的有限 DPI；无效或缺失时使用标准像素尺寸。</summary>
+    /// <param name="formatOptions">以分号分隔的格式选项，例如 dpi:90.5；可为 null。</param>
+    /// <returns>有效的 DPI，或 0.28 毫米像素对应的默认 DPI。</returns>
+    public static double GetDpi(string formatOptions)
     {
-        var dpi = 96;
+        const double defaultDpi = 0.0254 / ZMap.TileGrid.GridSetFactory.DefaultPixelSizeMeter;
         if (string.IsNullOrWhiteSpace(formatOptions))
         {
-            return dpi;
+            return defaultDpi;
         }
 
-        var match = DpiRegex().Match(formatOptions);
-        if (!match.Success)
+        foreach (var option in formatOptions.Split(';'))
         {
-            return dpi;
+            var parts = option.Split(':', 2);
+            if (parts.Length == 2 && parts[0].Trim().Equals("dpi", StringComparison.OrdinalIgnoreCase))
+            {
+                return double.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Float,
+                           System.Globalization.CultureInfo.InvariantCulture, out var dpi) &&
+                       double.IsFinite(dpi) && dpi > 0 ? dpi : defaultDpi;
+            }
         }
 
-        var value = match.Value.Substring(4, match.Value.Length - 4);
-        return int.TryParse(value, out dpi) ? dpi : 96;
+        return defaultDpi;
     }
 
     /// <summary>
@@ -123,6 +130,4 @@ public static partial class Utility
         };
     }
 
-    [GeneratedRegex("dpi:\\d+")]
-    private static partial Regex DpiRegex();
 }

@@ -7,6 +7,8 @@ import { getTopLeft, getWidth } from 'ol/extent'
 import WMTS from 'ol/source/WMTS'
 import WMTSTileGrid from 'ol/tilegrid/WMTS'
 import TileWMS from 'ol/source/TileWMS'
+import { getPointResolution } from 'ol/proj';
+import { Control, ScaleLine } from "ol/control";
 
 let projection
 let projectionExtent
@@ -53,8 +55,15 @@ switch (source) {
   }
 }
 
+const scaleElement = document.createElement('div')
+scaleElement.className = 'ol-unselectable ol-control'
+scaleElement.style.cssText = 'left: 0.5em; bottom: 4.5em; padding: 0.4em; background: rgba(255,255,255,0.9); color: #222;'
+scaleElement.setAttribute('aria-live', 'polite')
+const scaleControl = new Control({ element: scaleElement })
+
 const map = new Map({
   target: 'map',
+  controls: [new ScaleLine({ units: "metric" }), scaleControl],
   layers: [
     new TileLayer({
       source: new TileWMS({
@@ -65,6 +74,7 @@ const map = new Map({
           LAYERS: layer,
           bordered: true,
         },
+        requestEncoding: 'REST',
         format: 'image/webp',
         tileGrid: new WMTSTileGrid({
           origin: getTopLeft(projection.getExtent()),
@@ -81,3 +91,18 @@ const map = new Map({
     zoom: 16,
   }),
 })
+
+// 更新 source 参数会使 OpenLayers 使用包含 SD 的新瓦片缓存键。
+function updateScaleDenominator() {
+  const view = map.getView()
+  const center = view.getCenter()
+  const resolution = view.getResolution()
+  if (!center || !resolution) return
+  const metersPerPixel = getPointResolution(view.getProjection(), resolution, center, 'm')
+  const scaleDenominator = metersPerPixel / 0.00028
+  scaleElement.textContent = `比例尺 1:${scaleDenominator.toFixed(2)}`
+  map.getLayers().item(0).getSource().updateParams({ SD: scaleDenominator })
+}
+
+map.on('moveend', updateScaleDenominator)
+updateScaleDenominator()

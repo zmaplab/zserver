@@ -78,9 +78,8 @@ public class WmsService(
                 Bordered = arguments.TryGetValue("Bordered", out var b) && (bool)b
             };
 
-            var scale = GeographicUtility.CalculateOGCScale(validateResult.Parameters.Envelope,
-                validateResult.Parameters.SRID,
-                width, dpi);
+            var scale = ResolveScale(arguments, validateResult.Parameters.Envelope,
+                validateResult.Parameters.SRID, width, height, dpi);
             var map = new Map();
             await map.SetId(traceIdentifier)
                 .SetSrid(validateResult.Parameters.SRID)
@@ -97,6 +96,29 @@ public class WmsService(
             Logger.Value.LogError(e, "请求 {Url} 失败", displayUrl);
             return new MapResult(Stream.Null, "InternalError", e.Message);
         }
+    }
+
+    /// <summary>优先使用客户端提供的比例尺，否则计算请求范围中心的地面比例尺。</summary>
+    /// <param name="arguments">请求扩展参数，可包含字符串形式的 SD。</param>
+    /// <param name="envelope">请求的地图范围。</param>
+    /// <param name="srid">范围对应的 EPSG 编号。</param>
+    /// <param name="width">图像宽度，须大于零。</param>
+    /// <param name="height">图像高度，须大于零。</param>
+    /// <param name="dpi">回退计算使用的正有限 DPI。</param>
+    /// <returns>客户端提供或根据请求范围计算的比例尺分母。</returns>
+    /// <exception cref="ArgumentException">需要回退计算但地图参数无效。</exception>
+    internal static double ResolveScale(IDictionary<string, object> arguments, Envelope envelope,
+        int srid, int width, int height, double dpi)
+    {
+        if (arguments != null && arguments.TryGetValue("SD", out var sd) &&
+            double.TryParse(sd as string, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var requestedScale) &&
+            double.IsFinite(requestedScale) && requestedScale > 0)
+        {
+            return requestedScale;
+        }
+
+        return GeographicUtility.CalculateLocalScale(envelope, srid, width, height, dpi);
     }
 
     public async ValueTask<GetFeatureInfoResult> GetFeatureInfoAsync(string layers,
