@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS api-builder
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS api-builder
 WORKDIR /app
 COPY . .
 RUN cd src/ZServer.API && dotnet publish -c Release -o out
@@ -15,7 +15,7 @@ RUN rm -rf src/ZServer.API/out/nacos.json && \
     rm -rf src/ZServer.API/out/shapes &&  \
     rm -rf src/ZServer.API/out/fonts
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS zserver-api
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS zserver-api
 WORKDIR /app
 EXPOSE 8200
 ENV LANG zh_CN.UTF-8
