@@ -11,6 +11,15 @@ public class ResourceFillStyle : FillStyle
         Uri?.Accept(feature);
     }
 
+    /// <summary>
+    /// 清理资源填充样式本次 Feature 求值产生的状态。
+    /// </summary>
+    public override void Clean()
+    {
+        base.Clean();
+        Uri?.Clean();
+    }
+
     public override Style Clone()
     {
         return new ResourceFillStyle

@@ -54,6 +54,11 @@ public class StyleGroup : IVisibleLimit
         return styleGroup;
     }
 
+    /// <summary>
+    /// 使用指定 Feature 求值并访问样式组中的样式。
+    /// </summary>
+    /// <param name="visitor">样式访问器。</param>
+    /// <param name="feature">参与表达式求值的 Feature。</param>
     public void Accept(IZMapStyleVisitor visitor, Feature feature)
     {
         if (Styles == null)
@@ -62,10 +67,32 @@ public class StyleGroup : IVisibleLimit
         }
 
         Filter?.Accept(feature);
+        if (Filter?.Value == false)
+        {
+            return;
+        }
 
         foreach (var style in Styles)
         {
             style.Accept(visitor, feature);
+        }
+    }
+
+    /// <summary>
+    /// 清理样式组及其样式本次 Feature 求值产生的状态。
+    /// </summary>
+    public void Clean()
+    {
+        Filter?.Clean();
+
+        if (Styles == null)
+        {
+            return;
+        }
+
+        foreach (var style in Styles)
+        {
+            style?.Clean();
         }
     }
 }

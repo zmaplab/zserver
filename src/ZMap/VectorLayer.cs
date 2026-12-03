@@ -87,38 +87,39 @@ public partial class Layer
 
             foreach (var sg in StyleGroups)
             {
-                // TODO: 将表达式结果移至请求内的独立状态，避免为每个要素深拷贝样式。
-                var styleGroup = sg.Clone();
-
-                // 若有配置过滤表达式， 则计算
-                if (styleGroup.Filter is { Value: not null } && !styleGroup.Filter.Value.Value)
+                if (!sg.IsVisible(zoom))
                 {
                     continue;
                 }
 
-                if (!styleGroup.IsVisible(zoom))
+                // LayerStore 为请求返回独立 Layer，且当前 Feature 渲染循环是串行的；
+                // 因此可以复用请求级 StyleGroup，渲染完成后清理表达式状态。
+                try
                 {
-                    continue;
+                    sg.Accept(StyleVisitor, feature);
+                    if (sg.Filter?.Value == false)
+                    {
+                        continue;
+                    }
+
+                    foreach (var style in sg.Styles)
+                    {
+                        if (!style.IsVisible(zoom) || style is not VectorStyle vectorStyle)
+                        {
+                            continue;
+                        }
+
+                        if (style.Filter is { Value: not null } && !style.Filter.Value.Value)
+                        {
+                            continue;
+                        }
+
+                        graphicsService.Render(targetEnvelope, feature.Geometry, vectorStyle);
+                    }
                 }
-
-                // 需要保证 StyleGroups 每次都是新对象
-                // 不然 Accept 后会导致数据异常
-                styleGroup.Accept(StyleVisitor, feature);
-
-                foreach (var style in styleGroup.Styles)
+                finally
                 {
-                    if (!style.IsVisible(zoom) || style is not VectorStyle vectorStyle)
-                    {
-                        continue;
-                    }
-
-                    // 若有配置过滤表达式， 则计算
-                    if (style.Filter is { Value: not null } && !style.Filter.Value.Value)
-                    {
-                        continue;
-                    }
-
-                    graphicsService.Render(targetEnvelope, feature.Geometry, vectorStyle);
+                    sg.Clean();
                 }
             }
 

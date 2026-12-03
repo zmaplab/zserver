@@ -49,6 +49,19 @@ public class FillStyle : VectorStyle
         TranslateAnchor?.Accept(feature);
     }
 
+    /// <summary>
+    /// 清理填充样式本次 Feature 求值产生的状态。
+    /// </summary>
+    public override void Clean()
+    {
+        base.Clean();
+        Opacity?.Clean();
+        Pattern?.Clean();
+        Color?.Clean();
+        Translate?.Clean();
+        TranslateAnchor?.Clean();
+    }
+
     public override Style Clone()
     {
         return new FillStyle

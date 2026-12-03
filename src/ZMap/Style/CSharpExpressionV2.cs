@@ -73,6 +73,13 @@ public partial class CSharpExpressionV2
     {
         throw new NotImplementedException();
     }
+
+    /// <summary>
+    /// 清理本次 Feature 求值产生的状态。
+    /// </summary>
+    public virtual void Clean()
+    {
+    }
 }
 
 public class CSharpExpressionV2<T> : CSharpExpressionV2
@@ -104,6 +111,14 @@ public class CSharpExpressionV2<T> : CSharpExpressionV2
 
         var value = _func.Invoke(feature);
         Value = value == null ? defaultValue : value;
+    }
+
+    /// <summary>
+    /// 清理表达式当前保存的求值结果，避免结果被下一个 Feature 复用。
+    /// </summary>
+    public override void Clean()
+    {
+        Value = default;
     }
 
     public override CSharpExpressionV2<T> Clone()

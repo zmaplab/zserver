@@ -74,6 +74,28 @@ public class LineStyle : VectorStyle
         Gradient?.Accept(feature);
     }
 
+    /// <summary>
+    /// 清理线样式本次 Feature 求值产生的状态。
+    /// </summary>
+    public override void Clean()
+    {
+        base.Clean();
+        Opacity?.Clean();
+        Pattern?.Clean();
+        Width?.Clean();
+        Color?.Clean();
+        DashArray?.Clean();
+        DashOffset?.Clean();
+        LineJoin?.Clean();
+        LineCap?.Clean();
+        Translate?.Clean();
+        TranslateAnchor?.Clean();
+        GapWidth?.Clean();
+        Offset?.Clean();
+        Blur?.Clean();
+        Gradient?.Clean();
+    }
+
     public override Style Clone()
     {
         return new LineStyle

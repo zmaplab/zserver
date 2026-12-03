@@ -9,7 +9,16 @@ public class SpriteLineStyle : LineStyle
         base.Accept(visitor, feature);
         Uri?.Accept(feature);
     }
-        
+
+    /// <summary>
+    /// 清理雪碧线样式本次 Feature 求值产生的状态。
+    /// </summary>
+    public override void Clean()
+    {
+        base.Clean();
+        Uri?.Clean();
+    }
+
     public override Style Clone()
     {
         return new SpriteLineStyle

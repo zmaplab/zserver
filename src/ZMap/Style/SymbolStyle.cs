@@ -18,6 +18,18 @@ public class SymbolStyle : VectorStyle
         Rotation?.Accept(feature);
     }
 
+    /// <summary>
+    /// 清理符号样式本次 Feature 求值产生的状态。
+    /// </summary>
+    public override void Clean()
+    {
+        base.Clean();
+        Size?.Clean();
+        Uri?.Clean();
+        Opacity?.Clean();
+        Rotation?.Clean();
+    }
+
     public override Style Clone()
     {
         return new SymbolStyle

@@ -65,6 +65,32 @@ public class TextStyle : VectorStyle
         OutlineSize?.Accept(feature, 2);
     }
 
+    /// <summary>
+    /// 清理文本样式本次 Feature 求值产生的状态。
+    /// </summary>
+    public override void Clean()
+    {
+        base.Clean();
+        Label?.Clean();
+        Color?.Clean();
+        Translate?.Clean();
+        Opacity?.Clean();
+        BackgroundColor?.Clean();
+        BackgroundOpacity?.Clean();
+        Radius?.Clean();
+        RadiusColor?.Clean();
+        RadiusOpacity?.Clean();
+        Font?.Clean();
+        Size?.Clean();
+        Weight?.Clean();
+        Style?.Clean();
+        Align?.Clean();
+        Rotate?.Clean();
+        Transform?.Clean();
+        Offset?.Clean();
+        OutlineSize?.Clean();
+    }
+
     public override Style Clone()
     {
         return new TextStyle

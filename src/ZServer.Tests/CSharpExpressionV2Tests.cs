@@ -63,6 +63,40 @@ public class CSharpExpressionV2Tests
         Assert.Throws<RuntimeBinderException>(() => { Test("{{ feature[\"v\"] }}", 1, ("22", 22)); });
     }
 
+    /// <summary>
+    /// 验证清理后值类型表达式恢复为默认值。
+    /// </summary>
+    [Fact]
+    public void CleanClearsEvaluatedValue()
+    {
+        var expression = new CSharpExpressionV2<int>(_ => 42);
+
+        expression.Accept(new Feature(Geom, null));
+
+        Assert.Equal(42, expression.Value);
+
+        expression.Clean();
+
+        Assert.Equal(0, expression.Value);
+    }
+
+    /// <summary>
+    /// 验证清理后引用类型表达式不再保留本次求值结果。
+    /// </summary>
+    [Fact]
+    public void CleanClearsReferenceValue()
+    {
+        var expression = new CSharpExpressionV2<float[]>(_ => [1, 2]);
+
+        expression.Accept(new Feature(Geom, null));
+
+        Assert.NotNull(expression.Value);
+
+        expression.Clean();
+
+        Assert.Null(expression.Value);
+    }
+
     [Fact]
     public void IntNullable()
     {

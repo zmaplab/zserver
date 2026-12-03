@@ -36,6 +36,20 @@ public class RasterStyle : Style
     {
     }
 
+    /// <summary>
+    /// 清理栅格样式本次 Feature 求值产生的状态。
+    /// </summary>
+    public override void Clean()
+    {
+        base.Clean();
+        Opacity?.Clean();
+        HueRotate?.Clean();
+        BrightnessMin?.Clean();
+        BrightnessMax?.Clean();
+        Saturation?.Clean();
+        Contrast?.Clean();
+    }
+
     public override Style Clone()
     {
         return new RasterStyle

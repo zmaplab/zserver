@@ -22,6 +22,12 @@
 - 远程 WMTS 瓦片采用临时文件写入后原子移动，避免并发请求读取到半写文件。
 - PostgreSQL 基础 SQL 按数据源键缓存，最多 1024 条、绝对过期时间为 1 分钟；未设置键时直接构建。
 
+### 样式求值与渲染
+
+- StyleGroup 改为在请求内复用样式对象，移除每个 Feature 的深 Clone；每个 Feature 渲染完成后递归清理表达式求值状态，并通过 `finally` 保证异常时恢复。
+- 组级 Filter 为 `false` 时跳过整个 StyleGroup；补充 Filter、状态清理、异常恢复和 Clone/复用结果一致性测试。
+- 新增 StyleGroup 求值基准：1000 个 Feature 时，托管分配从 8,548,800 B 降至 252,800 B，耗时约降至原来的 13%，Gen1 回收从 31.25 次降为 0。
+
 ### PostgreSQL 与数据读取
 
 - PostgreSQL 查询改为 Dapper `QueryUnbufferedAsync` 和 `IAsyncEnumerable<Feature>`，渲染过程逐要素消费。

@@ -28,6 +28,14 @@ public abstract class Style : IVisibleLimit
         Filter?.Accept(feature);
     }
 
+    /// <summary>
+    /// 清理样式本次 Feature 求值产生的表达式状态。
+    /// </summary>
+    public virtual void Clean()
+    {
+        Filter?.Clean();
+    }
+
     public abstract Style Clone();
 
     // protected T GetOrDefault<T>(Func<Feature, T> func, Feature feature, T defaultValue = default)
