@@ -218,10 +218,7 @@ public class WmsService(
 
             var envelope = new Envelope(minX, maxX, minY, maxY);
             var targetEnvelope = envelope.Transform(srid, spatialDatabaseSource.Srid);
-            var features = await spatialDatabaseSource
-                .GetFeaturesAsync(targetEnvelope, null);
-
-            foreach (var feature in features)
+            await foreach (var feature in spatialDatabaseSource.GetFeaturesAsync(targetEnvelope, null))
             {
                 var attributes = new AttributesTable(feature.GetAttributes())
                 {

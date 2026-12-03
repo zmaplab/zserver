@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Net.Http;
+using System.Threading;
 using ZMap.Ogc.Wmts;
 using ZMap.TileGrid;
 
@@ -10,7 +11,6 @@ namespace ZMap.Source;
 
 public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSource
 {
-    private static readonly HttpClient HttpClient = new();
     private string _cacheFolder;
     public string Key { get; set; }
     public string Name { get; set; }
@@ -27,7 +27,17 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
 
     public IHttpClientFactory HttpClientFactory { get; set; }
 
-    public async Task LoadAsync()
+    public Task LoadAsync()
+    {
+        return LoadAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// 加载 WMTS 能力文档。
+    /// </summary>
+    /// <param name="cancellationToken">取消当前 HTTP 请求和 XML 读取。</param>
+    /// <returns>异步加载任务。</returns>
+    public async Task LoadAsync(CancellationToken cancellationToken)
     {
         if (GridSet != null)
         {
@@ -44,7 +54,7 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
             }
 
             var getCapabilitiesUrl = string.Format(url, 0, 0, 0).Replace("=GetTile", "=GetCapabilities");
-            var response = await SendAsync(getCapabilitiesUrl);
+            using var response = await SendAsync(getCapabilitiesUrl, cancellationToken);
             Capabilities capabilities = null;
             if (response.IsSuccessStatusCode)
             {
@@ -52,16 +62,17 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
                 // 检查响应是否被 Gzip 压缩
                 if (response.Content.Headers.ContentEncoding.Contains("gzip"))
                 {
-                    await using var responseStream = await response.Content.ReadAsStreamAsync();
+                    await using var responseStream =
+                        await response.Content.ReadAsStreamAsync(cancellationToken);
                     await using var decompressionStream =
                         new GZipStream(responseStream, CompressionMode.Decompress);
                     using var reader = new StreamReader(decompressionStream, Encoding.UTF8);
-                    xml = await reader.ReadToEndAsync();
+                    xml = await reader.ReadToEndAsync(cancellationToken);
                 }
                 else
                 {
                     // 如果响应未被压缩，直接读取内容
-                    xml = await response.Content.ReadAsStringAsync();
+                    xml = await response.Content.ReadAsStringAsync(cancellationToken);
                 }
 
                 capabilities = Capabilities.LoadFromXml(xml);
@@ -159,44 +170,83 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
         Envelope = tuple.Extent;
     }
 
-    public async Task<ImageData> GetImageAsync(string matrix, int col, int row)
+    public Task<ImageData> GetImageAsync(string matrix, int col, int row)
+    {
+        return GetImageAsync(matrix, col, row, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// 获取远程 WMTS 瓦片并写入本地文件缓存。
+    /// </summary>
+    /// <param name="matrix">瓦片矩阵标识。</param>
+    /// <param name="col">瓦片列号。</param>
+    /// <param name="row">瓦片行号。</param>
+    /// <param name="cancellationToken">取消 HTTP 请求和文件读写。</param>
+    /// <returns>瓦片图像；远程响应失败时返回空值。</returns>
+    public async Task<ImageData> GetImageAsync(
+        string matrix,
+        int col,
+        int row,
+        CancellationToken cancellationToken)
     {
         var path = $"{_cacheFolder}/{matrix}_{row}_{col}.png";
         if (File.Exists(path))
         {
-            var fileBytes = await File.ReadAllBytesAsync(path);
+            var fileBytes = await File.ReadAllBytesAsync(path, cancellationToken);
             return new ImageData(fileBytes, ImageDataType.Image);
         }
 
         var requestUrl = string.Format(url, matrix, row, col);
-        var response = await SendAsync(requestUrl);
+        using var response = await SendAsync(requestUrl, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             return null;
         }
 
-        var bytes = await response.Content.ReadAsByteArrayAsync();
-        await File.WriteAllBytesAsync(path, bytes);
+        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        Directory.CreateDirectory(_cacheFolder);
+        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllBytesAsync(temporaryPath, bytes, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                File.Move(temporaryPath, path);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // 并发请求已完成发布，当前请求仍可返回自己下载的完整数据。
+            }
+        }
+        finally
+        {
+            File.Delete(temporaryPath);
+        }
         return new ImageData(bytes, ImageDataType.Image);
     }
 
-    private async Task<HttpResponseMessage> SendAsync(string requestUrl)
+    private async Task<HttpResponseMessage> SendAsync(
+        string requestUrl,
+        CancellationToken cancellationToken)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, requestUrl);
+        using var request = new HttpRequestMessage(HttpMethod.Get, requestUrl);
         request.Headers.TryAddWithoutValidation("Accept", "*/*");
         request.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, deflate, br");
         request.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
         request.Headers.TryAddWithoutValidation("Pragma", "no-cache");
-        request.Headers.TryAddWithoutValidation("Upgrade-Insecure-Requests", "1");
-        request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6");
-        request.Headers.TryAddWithoutValidation("Cookie",
-            "HWWAFSESID=1eec21ebe50bd5c69672; HWWAFSESTIME=1728960350659");
-        request.Headers.TryAddWithoutValidation("User-Agent",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36 Edg/129.0.0.0");
-        request.Headers.TryAddWithoutValidation("Connection", "keep-alive");
-        var httpClient = HttpClientFactory == null ? HttpClient : HttpClientFactory.CreateClient(Name);
-        var response = await httpClient.SendAsync(request);
-        return response;
+        if (HttpClientFactory == null)
+        {
+            throw new InvalidOperationException(
+                "Remote WMTS requires an IHttpClientFactory before it can make HTTP requests.");
+        }
+
+        var clientName = string.IsNullOrWhiteSpace(Name) ? "RemoteWmtsSource" : Name;
+        var httpClient = HttpClientFactory.CreateClient(clientName);
+        return await httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
     }
 
     public void Dispose()

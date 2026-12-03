@@ -7,15 +7,32 @@ using ZMap.Source.Postgre;
 
 namespace ZServer.Tests;
 
-public class LayerGroupStoreTests : BaseTests
+/// <summary>验证图层组配置加载、查询及并发读取。</summary>
+public class LayerGroupStoreTests : BaseTests, IAsyncLifetime
 {
+    /// <summary>在每个测试开始前加载图层组测试配置。</summary>
+    /// <returns>配置刷新任务。</returns>
+    public Task InitializeAsync()
+    {
+        return RefreshAsync();
+    }
+
+    /// <summary>完成测试清理。</summary>
+    /// <returns>已完成的任务。</returns>
+    public Task DisposeAsync()
+    {
+        return Task.CompletedTask;
+    }
+
+    private Task RefreshAsync()
+    {
+        var provider = new FileJsonStoreProvider("layers.json", NullLogger<FileJsonStoreProvider>.Instance);
+        return GetService<RefreshConfigService>().RefreshAsync(provider, NullLogger.Instance);
+    }
+
     [Fact]
     public async Task ParallelTest()
     {
-        var syncService = GetService<RefreshConfigService>();
-        var configurationProvider = GetService<FileJsonStoreProvider>();
-        await syncService.RefreshAsync(configurationProvider, NullLogger.Instance);
-
         var list = Enumerable.Range(0, 10000).ToList();
 
         await Parallel.ForEachAsync(list, async (i, token) =>

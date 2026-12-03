@@ -1,7 +1,9 @@
 using System;
 using System.IO;
+using Microsoft.Extensions.Logging;
 using SkiaSharp;
 using ZMap.Extensions;
+using ZMap.Infrastructure;
 using ZMap.Renderer.SkiaSharp.Extensions;
 using ZMap.Renderer.SkiaSharp.Utilities;
 using ZMap.Style;
@@ -10,6 +12,7 @@ namespace ZMap.Renderer.SkiaSharp;
 
 public class ResourceFillRenderer(ResourceFillStyle style) : FillRenderer(style)
 {
+    private static readonly ResourceCache<string, SKImage> Images = new(128, TimeSpan.FromMinutes(30));
     private static readonly SKPathEffect Times1 = SKPathEffect.Create2DLine(1,
         SKMatrix.CreateSkew(10, 10).Concat(SKMatrix.CreateRotationDegrees(45)));
 
@@ -41,8 +44,25 @@ public class ResourceFillRenderer(ResourceFillStyle style) : FillRenderer(style)
                 paint = GetDefaultPaint(color, opacity, antialias);
                 if (File.Exists(path))
                 {
-                    paint.Shader = SKShader.CreateBitmap(SKBitmap.Decode(path), SKShaderTileMode.Repeat,
-                        SKShaderTileMode.Repeat);
+                    try
+                    {
+                        using var imageLease = Images.Acquire(path, static imagePath =>
+                        {
+                            using var bitmap = SKBitmap.Decode(imagePath);
+                            return bitmap == null
+                                ? throw new InvalidOperationException($"无法解码填充图片 {imagePath}")
+                                : SKImage.FromBitmap(bitmap);
+                        });
+                        using var shader = SKShader.CreateImage(
+                            imageLease.Resource,
+                            SKShaderTileMode.Repeat,
+                            SKShaderTileMode.Repeat);
+                        paint.Shader = shader;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+                    {
+                        Logger.Value.LogDebug(e, "Unable to load resource fill image: {Path}", path);
+                    }
                 }
 
                 break;

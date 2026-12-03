@@ -8,8 +8,21 @@ using Xunit;
 
 namespace ZServer.Tests;
 
-public class ResourceGroupStoreTests : BaseTests
+/// <summary>验证资源组配置加载和查询。</summary>
+public class ResourceGroupStoreTests : BaseTests, IAsyncLifetime
 {
+    /// <summary>在每个测试前加载资源组配置。</summary>
+    /// <returns>配置加载任务。</returns>
+    public async Task InitializeAsync()
+    {
+        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
+        await GetScopedService<IResourceGroupStore>().RefreshAsync(new List<JObject> { configuration });
+    }
+
+    /// <summary>完成测试清理。</summary>
+    /// <returns>已完成的任务。</returns>
+    public Task DisposeAsync() => Task.CompletedTask;
+
     [Fact]
     public async Task LoadFromJson()
     {

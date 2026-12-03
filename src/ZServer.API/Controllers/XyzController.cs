@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Orleans;
-using SkiaSharp;
 using ZMap;
 using ZMap.Infrastructure;
 using ZServer.Interfaces.WMTS;
@@ -48,7 +47,8 @@ public class XyzController(ILogger<XyzController> logger, IClusterClient cluster
         var tileMatrix = z;
         var tileCol = x;
         var tileRow = y;
-        var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol, bordered);
+        var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
+            bordered, style);
 
         logger.LogDebug("[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
             HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, tileCol, tileRow);
@@ -85,18 +85,5 @@ public class XyzController(ILogger<XyzController> logger, IClusterClient cluster
                 });
 
         await HttpContext.WriteZServerResponseAsync(result);
-    }
-
-    private SKEncodedImageFormat GetImageFormat(string format)
-    {
-        return format switch
-        {
-            "image/png" => SKEncodedImageFormat.Png,
-            "image/jpeg" => SKEncodedImageFormat.Jpeg,
-            "image/webp" => SKEncodedImageFormat.Webp,
-            "image/gif" => SKEncodedImageFormat.Gif,
-            "image/bmp" => SKEncodedImageFormat.Bmp,
-            _ => SKEncodedImageFormat.Png
-        };
     }
 }

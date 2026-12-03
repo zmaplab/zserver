@@ -32,6 +32,8 @@ public class StyleGroupStoreTests : BaseTests
     public async Task FindByName()
     {
         var store = GetScopedService<IStyleGroupStore>();
+        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
+        await store.RefreshAsync(new List<JObject> { configuration });
         await Test(store);
     }
 

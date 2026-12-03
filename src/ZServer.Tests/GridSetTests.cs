@@ -1,5 +1,8 @@
+using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap.Store;
 using ZMap.TileGrid;
@@ -69,8 +72,11 @@ public class GridSetTests : BaseTests
     public async Task GetStoreGridSet()
     {
         var store = GetScopedService<IGridSetStore>();
+        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
+        await store.RefreshAsync(new List<JObject> { configuration });
 
         var gridSet4326 = await store.FindAsync("epsg4326test");
+        Assert.NotNull(gridSet4326);
 
         var tuple = gridSet4326.GetEnvelope("14", 27058, 5295);
         var e0 = tuple.Extent;
@@ -80,6 +86,7 @@ public class GridSetTests : BaseTests
         Assert.Equal(31.827392578125, e0.MaxY);
 
         var gridSet43857 = await store.FindAsync("epsg3857test");
+        Assert.NotNull(gridSet43857);
 
         tuple = gridSet43857.GetEnvelope("14", 27058, 5295);
         e0 = tuple.Extent;

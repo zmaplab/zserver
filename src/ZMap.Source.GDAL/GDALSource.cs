@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -7,13 +6,18 @@ using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Index.Strtree;
 using OSGeo.GDAL;
+using ZMap.Infrastructure;
 
 namespace ZMap.Source.GDAL
 {
     public class GDALSource : RasterSource
     {
-        private static readonly ConcurrentDictionary<string, dynamic>
-            Cache = new();
+        private static readonly ResourceCache<string, Dataset> DatasetCache = new(
+            32,
+            TimeSpan.FromMinutes(5),
+            OperatingSystem.IsWindows()
+                ? StringComparer.OrdinalIgnoreCase
+                : StringComparer.Ordinal);
 
         /// <summary>
         /// 文件路径
@@ -39,90 +43,145 @@ namespace ZMap.Source.GDAL
 
             Type = Path.GetExtension(file);
 
-            Metadata = Cache.GetOrAdd(File, f =>
+            using var datasetLease = DatasetCache.Acquire(File, f =>
             {
-                var metadata = new RasterMetadata();
-
                 var dataset = Gdal.OpenShared(f, Access.GA_ReadOnly);
-                metadata.Projection = dataset.GetProjectionRef();
-                using var p = new OSGeo.OSR.SpatialReference(null);
-                var wkt = metadata.Projection;
-                var res = p.ImportFromWkt(ref wkt);
-                var srid = 0;
-                if (res == 0)
+                if (dataset == null)
                 {
-                    if (metadata.Projection.StartsWith("PROJCS"))
-                        int.TryParse(p.GetAuthorityCode("PROJCS"), out srid);
-                    else if (metadata.Projection.StartsWith("GEOGCS"))
-                        int.TryParse(p.GetAuthorityCode("GEOGCS"), out srid);
-                    else
-                        srid = p.AutoIdentifyEPSG();
+                    throw new InvalidOperationException($"无法打开栅格文件 {f}");
                 }
 
-                var index = new STRtree<string>();
-                Envelope envelope;
+                return dataset;
+            });
 
-                var metadataDomainList = new HashSet<string>(dataset.GetMetadataDomainList());
-                if (metadataDomainList.Contains("SUBDATASETS"))
+            var dataset = datasetLease.Resource;
+            Metadata = CreateMetadata(dataset);
+        }
+
+        private static RasterMetadata CreateMetadata(Dataset dataset)
+        {
+            var metadata = new RasterMetadata
+            {
+                Projection = dataset.GetProjectionRef()
+            };
+            using var p = new OSGeo.OSR.SpatialReference(null);
+            var wkt = metadata.Projection;
+            var res = p.ImportFromWkt(ref wkt);
+            var srid = 0;
+            if (res == 0)
+            {
+                if (metadata.Projection.StartsWith("PROJCS"))
                 {
-                    var subDataSets = dataset.GetMetadata("SUBDATASETS");
-
-                    envelope = new Envelope();
-                    foreach (var t in subDataSets)
-                    {
-                        var namePos = t.IndexOf("_NAME=", StringComparison.Ordinal);
-                        if (namePos < 0) continue;
-
-                        var subDataSet = t.Substring(namePos + 6);
-                        using var ds = Gdal.Open(subDataSet, Access.GA_ReadOnly);
-                        var tmp = GetEnvelope(ds);
-                        index.Insert(tmp, ds.GetDescription());
-                        envelope.ExpandToInclude(tmp);
-                    }
+                    int.TryParse(p.GetAuthorityCode("PROJCS"), out srid);
+                }
+                else if (metadata.Projection.StartsWith("GEOGCS"))
+                {
+                    int.TryParse(p.GetAuthorityCode("GEOGCS"), out srid);
                 }
                 else
                 {
-                    envelope = GetEnvelope(dataset);
+                    srid = p.AutoIdentifyEPSG();
                 }
+            }
 
-                metadata.Dataset = dataset;
-                metadata.SRID = srid;
-                metadata.Width = dataset.RasterXSize;
-                metadata.Height = dataset.RasterYSize;
-                metadata.Index = index;
-                metadata.Extent = envelope;
-                metadata.Bands = dataset.RasterCount;
-                metadata.Transform = new GeoTransform(dataset);
-                return metadata;
-            });
+            var index = new STRtree<string>();
+            Envelope envelope;
+
+            var metadataDomainList = new HashSet<string>(dataset.GetMetadataDomainList());
+            if (metadataDomainList.Contains("SUBDATASETS"))
+            {
+                var subDataSets = dataset.GetMetadata("SUBDATASETS");
+
+                envelope = new Envelope();
+                foreach (var t in subDataSets)
+                {
+                    var namePos = t.IndexOf("_NAME=", StringComparison.Ordinal);
+                    if (namePos < 0)
+                    {
+                        continue;
+                    }
+
+                    var subDataSet = t.Substring(namePos + 6);
+                    using var ds = Gdal.Open(subDataSet, Access.GA_ReadOnly);
+                    if (ds == null)
+                    {
+                        continue;
+                    }
+
+                    var tmp = GetEnvelope(ds);
+                    index.Insert(tmp, ds.GetDescription());
+                    envelope.ExpandToInclude(tmp);
+                }
+            }
+            else
+            {
+                envelope = GetEnvelope(dataset);
+            }
+
+            metadata.SRID = srid;
+            metadata.Width = dataset.RasterXSize;
+            metadata.Height = dataset.RasterYSize;
+            metadata.Index = index;
+            metadata.Extent = envelope;
+            metadata.Bands = dataset.RasterCount;
+            metadata.Transform = new GeoTransform(dataset);
+            return metadata;
         }
 
         /// <summary>
-        /// Read image data with BBox
+        /// 读取指定地理范围内的栅格像素。
         /// </summary>
-        /// <param name="extent">Image extent in geo space</param>
-        /// <returns>Image data</returns>
-        public override Task<byte[]> GetImageInExtentAsync(Envelope extent)
+        /// <param name="extent">图像地理范围。</param>
+        /// <returns>读取到的像素数据；范围不相交时返回空数据。</returns>
+        public override Task<ImageData> GetImageAsync(Envelope extent)
         {
             if (!Metadata.Extent.Contains(extent))
             {
-                return null;
+                return Task.FromResult<ImageData>(null);
             }
 
             var (xOff, yOff, xSize, ySize) = GroundToImage(extent);
 
-            var ds = Metadata.Dataset;
+            using var datasetLease = DatasetCache.Acquire(
+                File,
+                static filePath => Gdal.OpenShared(filePath, Access.GA_ReadOnly)
+                    ?? throw new InvalidOperationException($"无法打开栅格文件 {filePath}"));
+            var ds = datasetLease.Resource;
             var result = Enumerable
                 .Range(1, ds.RasterCount)
                 .SelectMany(i => Read(ds.GetRasterBand(i), xOff, yOff, xSize, ySize, xSize, ySize, 0, 0))
                 .ToArray();
 
-            return Task.FromResult(result);
+            return Task.FromResult<ImageData>(
+                new ImageData(result, ImageDataType.Pixels, xSize, ySize));
         }
 
-        public override Envelope GetEnvelope()
+        /// <summary>
+        /// 当前栅格的地理范围。
+        /// </summary>
+        public override Envelope Envelope => Metadata?.Extent;
+
+        /// <summary>
+        /// 元数据在构造阶段已经加载，无需额外操作。
+        /// </summary>
+        public override Task LoadAsync()
         {
-            return null;
+            return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// 创建使用同一栅格文件的新数据源实例。
+        /// </summary>
+        /// <returns>新的 GDAL 数据源。</returns>
+        public override ISource Clone()
+        {
+            return new GDALSource(File)
+            {
+                Key = Key,
+                Name = Name,
+                Srid = Srid,
+                CoordinateSystem = CoordinateSystem
+            };
         }
 
         public override void Dispose()
@@ -250,7 +309,7 @@ namespace ZMap.Source.GDAL
             return result;
         }
 
-        private Envelope GetEnvelope(Dataset dataset)
+        private static Envelope GetEnvelope(Dataset dataset)
         {
             // no rotation...use default transform
             var geoTransform = new GeoTransform(dataset);

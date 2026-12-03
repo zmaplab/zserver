@@ -56,8 +56,6 @@ public partial class Layer
             transformation = CoordinateReferenceSystem.CreateTransformation(Srid, viewportSrid);
         }
 
-        var features = await vectorSource.GetFeaturesAsync(renderEnvelope, Filter);
-
         var stopwatch = new Stopwatch();
         stopwatch.Start();
 
@@ -69,7 +67,7 @@ public partial class Layer
         // 由于先把 A 的所有 style 渲染完， 再渲染 B， 导致 A 的文字被 B 的填充覆盖
         // 建议是， 文字类等独立图层， 再合并到图层组中来保证渲染效果
         // 我们还是内存控制优先， 一个 bbox 覆盖的矢量数据量太大， 内存直接炸掉
-        foreach (var feature in features)
+        await foreach (var feature in vectorSource.GetFeaturesAsync(renderEnvelope, Filter))
         {
             if (feature == null || feature.IsEmpty)
             {
@@ -89,6 +87,7 @@ public partial class Layer
 
             foreach (var sg in StyleGroups)
             {
+                // TODO: 将表达式结果移至请求内的独立状态，避免为每个要素深拷贝样式。
                 var styleGroup = sg.Clone();
 
                 // 若有配置过滤表达式， 则计算

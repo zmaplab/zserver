@@ -1,11 +1,12 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Dapper;
 using FreeSql.Internal.Model;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using NetTopologySuite.Geometries;
 using Newtonsoft.Json;
@@ -18,25 +19,24 @@ namespace ZMap.Source.Postgre;
 public sealed class PostgreSource(string connectionString) : SpatialDatabaseSource(connectionString)
 {
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<PostgreSource>);
-    private static readonly ConcurrentDictionary<string, string> BaseSql = new();
+    private static readonly MemoryCache BaseSqlCache = new(new MemoryCacheOptions { SizeLimit = 1024 });
+    private static readonly object BaseSqlLock = new();
+    private static readonly ResourceCache<string, NpgsqlDataSource> DataSourceCache = new(
+        32,
+        TimeSpan.FromMinutes(30),
+        StringComparer.Ordinal);
 
     public string OverlapOperator { get; set; } = "&&";
 
-    private static readonly Lazy<IFreeSql> FreeSql = new(() =>
-    {
-        return new FreeSql.FreeSqlBuilder()
-            .UseConnectionFactory(DataType.PostgreSQL, () =>
-            {
-                var dataSourceBuilder = new NpgsqlDataSourceBuilder(
-                    "User ID=nobody;Password=;Host=127.0.0.1;Port=55432;Database=__db;Pooling=true;");
-                dataSourceBuilder.UseNetTopologySuite();
-                var dataSource = dataSourceBuilder.Build();
-                return dataSource.CreateConnection();
-            })
-            .Build();
-    });
+    private readonly Lazy<IFreeSql> _freeSql = new(() =>
+        new FreeSql.FreeSqlBuilder()
+            .UseConnectionString(DataType.PostgreSQL, connectionString)
+            .Build());
 
-    public override async Task<IEnumerable<Feature>> GetFeaturesAsync(Envelope bbox, string fitler)
+    public override async IAsyncEnumerable<Feature> GetFeaturesAsync(
+        Envelope bbox,
+        string fitler,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(Geometry))
         {
@@ -47,58 +47,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         // sql =
         //     $"SELECT CASE WHEN ST_HasArc({Geometry}) THEN {Geometry} ELSE ST_Simplify(ST_Force2D({Geometry}), 0.00001, true) END as geom{columnSql} from (SELECT {Geometry} as geom{columnSql} FROM {Table} WHERE {@where} {Geometry} && ST_MakeEnvelope({bbox.MinX}, {bbox.MinY},{bbox.MaxX},{bbox.MaxY}, {SRID})) t";
 
-        var baseSql = BaseSql.GetOrAdd(Key, (_) =>
-        {
-            var sqlBuilder = new StringBuilder();
-            if (Properties == null || Properties.Count == 0)
-            {
-                sqlBuilder.Append("SELECT * ").Append("FROM ").Append(Table).Append(" WHERE ");
-            }
-            else
-            {
-                sqlBuilder.Append("SELECT");
-                var containsId = false;
-                foreach (var property in Properties)
-                {
-                    if (property == Geometry)
-                    {
-                        continue;
-                    }
-
-                    if (containsId == false && property == Id)
-                    {
-                        containsId = true;
-                    }
-
-                    sqlBuilder.Append(' ').Append(property).Append(',');
-                }
-
-                if (!containsId)
-                {
-                    sqlBuilder.Append(' ').Append(Id).Append(',');
-                }
-
-                sqlBuilder.Append(' ').Append(Geometry).Append(" WHERE ");
-            }
-
-            if (!"ST_Intersects".Equals(OverlapOperator, StringComparison.OrdinalIgnoreCase))
-            {
-                sqlBuilder.Append(Geometry).Append(" && ST_MakeEnvelope(@MinX, @MinY, @MaxX, @MaxY, @Srid)");
-            }
-            else
-            {
-                sqlBuilder.Append("ST_Intersects(").Append(Geometry)
-                    .Append(", ST_MakeEnvelope(@MinX, @MinY, @MaxX, @MaxY, @Srid))");
-            }
-
-            if (!string.IsNullOrEmpty(Where))
-            {
-                var sanitized = SanitizeWhereClause(Where);
-                sqlBuilder.Append(" AND ").Append(sanitized);
-            }
-
-            return sqlBuilder.ToString();
-        });
+        var baseSql = GetBaseSql();
 
         var sql = !string.IsNullOrEmpty(fitler) ? CombineFilter(baseSql, fitler) : baseSql;
 
@@ -108,37 +57,124 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
                 bbox.MinY, bbox.MaxX, bbox.MaxY, Srid);
         }
 
-        await using var dataSource = GetNpgSqlDataSource();
-        await using var conn = dataSource.CreateConnection();
-
-        return (await conn.QueryAsync(sql, new { bbox.MinX, bbox.MaxX, bbox.MinY, bbox.MaxY, Srid }, null, 30))
-            .Select(x =>
+        using var dataSourceLease = DataSourceCache.Acquire(
+            ConnectionString,
+            static connectionString =>
             {
-                var f = new Feature(Geometry, x);
-                if (f.Geometry.SRID != -1)
-                {
-                    return f;
-                }
-
-                if (f.Geometry is GeometryCollection geometryCollection)
-                {
-                    foreach (var geom in geometryCollection)
-                    {
-                        geom.SRID = Srid;
-                    }
-                }
-                else
-                {
-                    f.Geometry.SRID = Srid;
-                }
-
-                return f;
+                var builder = new NpgsqlDataSourceBuilder(connectionString);
+                builder.UseNetTopologySuite();
+                return builder.Build();
             });
+        await using var conn = await dataSourceLease.Resource.OpenConnectionAsync(cancellationToken);
+        await foreach (var x in conn.QueryUnbufferedAsync(
+                           sql,
+                           new { bbox.MinX, bbox.MaxX, bbox.MinY, bbox.MaxY, Srid },
+                           commandTimeout: 30).WithCancellation(cancellationToken))
+        {
+            var f = new Feature(Geometry, x);
+            if (f.Geometry.SRID != -1)
+            {
+                yield return f;
+                continue;
+            }
+
+            if (f.Geometry is GeometryCollection geometryCollection)
+            {
+                foreach (var geom in geometryCollection)
+                {
+                    geom.SRID = Srid;
+                }
+            }
+            else
+            {
+                f.Geometry.SRID = Srid;
+            }
+
+            yield return f;
+        }
+    }
+
+    /// <summary>按数据源键获取基础查询 SQL；缺少键时直接构建。</summary>
+    /// <returns>根据当前配置构建或缓存的基础 SQL。</returns>
+    internal string GetBaseSql()
+    {
+        if (string.IsNullOrWhiteSpace(Key))
+        {
+            return BuildBaseSql();
+        }
+
+        if (BaseSqlCache.TryGetValue(Key, out string cached))
+        {
+            return cached;
+        }
+
+        lock (BaseSqlLock)
+        {
+            return BaseSqlCache.GetOrCreate(Key, entry =>
+            {
+                entry.SetSize(1);
+                entry.SetAbsoluteExpiration(TimeSpan.FromMinutes(1));
+                return BuildBaseSql();
+            });
+        }
+    }
+
+    private string BuildBaseSql()
+    {
+        var sqlBuilder = new StringBuilder();
+        if (Properties == null || Properties.Count == 0)
+        {
+            sqlBuilder.Append("SELECT * ").Append("FROM ").Append(Table).Append(" WHERE ");
+        }
+        else
+        {
+            sqlBuilder.Append("SELECT");
+            var containsId = false;
+            foreach (var property in Properties)
+            {
+                if (property == Geometry)
+                {
+                    continue;
+                }
+
+                if (containsId == false && property == Id)
+                {
+                    containsId = true;
+                }
+
+                sqlBuilder.Append(' ').Append(property).Append(',');
+            }
+
+            if (!containsId)
+            {
+                sqlBuilder.Append(' ').Append(Id).Append(',');
+            }
+
+            sqlBuilder.Append(' ').Append(Geometry).Append(" WHERE ");
+        }
+
+        if (!"ST_Intersects".Equals(OverlapOperator, StringComparison.OrdinalIgnoreCase))
+        {
+            sqlBuilder.Append(Geometry).Append(" && ST_MakeEnvelope(@MinX, @MinY, @MaxX, @MaxY, @Srid)");
+        }
+        else
+        {
+            sqlBuilder.Append("ST_Intersects(").Append(Geometry)
+                .Append(", ST_MakeEnvelope(@MinX, @MinY, @MaxX, @MaxY, @Srid))");
+        }
+
+        if (!string.IsNullOrEmpty(Where))
+        {
+            var sanitized = SanitizeWhereClause(Where);
+            sqlBuilder.Append(" AND ").Append(sanitized);
+        }
+
+        return sqlBuilder.ToString();
     }
 
     internal string CombineFilter(string baseSql, string filter)
     {
-        var select = FreeSql.Value.Select<object>().WithSql(baseSql);
+        var select = _freeSql.Value.Select<object>().WithSql(baseSql);
         var filterInfo = JsonConvert.DeserializeObject<DynamicFilterInfo>(filter);
         select = select.WhereDynamicFilter(filterInfo);
         return select.ToSql();
@@ -165,20 +201,4 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
     {
     }
 
-    private NpgsqlDataSource GetNpgSqlDataSource()
-    {
-        // var dataSource = Cache.GetOrCreate(ConnectionString, entry =>
-        // {
-        //     var builder = new NpgsqlDataSourceBuilder(ConnectionString);
-        //     builder.UseNetTopologySuite();
-        //     var source = builder.Build();
-        //     entry.SetValue(source);
-        //     entry.SetSlidingExpiration(TimeSpan.FromMinutes(5));
-        //     return source;
-        // });
-        var builder = new NpgsqlDataSourceBuilder(ConnectionString);
-        builder.UseNetTopologySuite();
-        var source = builder.Build();
-        return source;
-    }
 }

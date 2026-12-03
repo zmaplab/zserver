@@ -3,6 +3,7 @@ namespace ZMap.Infrastructure;
 /// <summary>
 /// 常用的方法
 /// </summary>
+// ReSharper disable once PartialTypeWithSinglePart
 public static partial class Utility
 {
     public static void PrintInfo()
@@ -40,24 +41,47 @@ public static partial class Utility
     /// <param name="tileRow"></param>
     /// <param name="tileCol"></param>
     /// <param name="bordered"></param>
+    /// <param name="styles">样式列表，用于区分同一瓦片的不同渲染结果。</param>
     /// <returns></returns>
     public static PathInfo GetWmtsPath(string layers, string filter, string format,
         string tileMatrixSet,
         string tileMatrix, int tileRow,
-        int tileCol, bool bordered)
+        int tileCol, bool bordered, string styles = null)
     {
         // group1:layer1,layer2 -> group1_layer1.group2_layer2
-        var layerKey = layers.Replace(',', '.').Replace(':', '_');
-        var group = CryptographyUtility.ComputeHash(Encoding.UTF8.GetBytes(filter + "_" + bordered));
+        var layerKey = CreateSafePathSegment(layers?.Replace(',', '.').Replace(':', '_'));
+        var tileMatrixSetPath = CreateSafePathSegment(tileMatrixSet?.Replace(":", ""));
+        var groupText = styles == null
+            ? $"{filter}_{bordered}"
+            : $"{filter}_{styles}_{bordered}";
+        var group = CryptographyUtility.ComputeHash(Encoding.UTF8.GetBytes(groupText));
 
         var imageExtension = GetImageExtension(format);
 
-        var tileMatrixSetPath = tileMatrixSet.Replace(":", "").Replace("/", "_");
         var intervalPath = string.IsNullOrEmpty(group)
             ? $"wmts{Path.DirectorySeparatorChar}{layerKey}{Path.DirectorySeparatorChar}{tileMatrixSetPath}{Path.DirectorySeparatorChar}{tileMatrix}{Path.DirectorySeparatorChar}{tileRow}{Path.DirectorySeparatorChar}{tileCol}{imageExtension}"
             : $"wmts{Path.DirectorySeparatorChar}{layerKey}{Path.DirectorySeparatorChar}{tileMatrixSetPath}{Path.DirectorySeparatorChar}{tileMatrix}{Path.DirectorySeparatorChar}{tileRow}{Path.DirectorySeparatorChar}{tileCol}_{group}{imageExtension}";
         var fullPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cache", intervalPath);
         return new PathInfo(fullPath, intervalPath);
+    }
+
+    private static string CreateSafePathSegment(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return "empty";
+        }
+
+        if (value is "." or ".." ||
+            value.Any(char.IsControl) ||
+            value.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            value.Contains(Path.DirectorySeparatorChar) ||
+            value.Contains(Path.AltDirectorySeparatorChar))
+        {
+            return $"key_{CryptographyUtility.ComputeHash(Encoding.UTF8.GetBytes(value))}";
+        }
+
+        return value;
     }
 
     public static (string FullPath, string IntervalPath) GetTiffPath(string file, string tileMatrix, int tileRow,
@@ -84,7 +108,7 @@ public static partial class Utility
     /// <returns>有效的 DPI，或 0.28 毫米像素对应的默认 DPI。</returns>
     public static double GetDpi(string formatOptions)
     {
-        const double defaultDpi = 0.0254 / ZMap.TileGrid.GridSetFactory.DefaultPixelSizeMeter;
+        const double defaultDpi = 0.0254 / TileGrid.GridSetFactory.DefaultPixelSizeMeter;
         if (string.IsNullOrWhiteSpace(formatOptions))
         {
             return defaultDpi;
@@ -129,5 +153,4 @@ public static partial class Utility
             _ => ".png"
         };
     }
-
 }

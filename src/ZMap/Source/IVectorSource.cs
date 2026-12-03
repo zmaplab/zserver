@@ -1,3 +1,5 @@
+using System.Threading;
+
 namespace ZMap.Source;
 
 /// <summary>
@@ -10,6 +12,10 @@ public interface IVectorSource : ISource
     /// </summary>
     /// <param name="extent">区域</param>
     /// <param name="filter"></param>
+    /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    Task<IEnumerable<Feature>> GetFeaturesAsync(Envelope extent, string filter);
+    IAsyncEnumerable<Feature> GetFeaturesAsync(
+        Envelope extent,
+        string filter,
+        CancellationToken cancellationToken = default);
 }

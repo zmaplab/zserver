@@ -1,4 +1,5 @@
 ﻿using System;
+using BenchmarkDotNet.Running;
 
 namespace ZServer.Benchmark;
 
@@ -11,7 +12,7 @@ class Program
 // #if !DEBUG
 //             BenchmarkDotNet.Running.BenchmarkRunner.Run<RendererTest>();
 // #endif
-        BenchmarkDotNet.Running.BenchmarkRunner.Run<StreamToArray>();
+        BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
         Console.WriteLine("Bye!");
     }
 }

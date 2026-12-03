@@ -33,7 +33,8 @@ public class SldStore : ISldStore
         var files = Directory.GetFiles(dir);
         foreach (var file in files)
         {
-            var sld = StyledLayerDescriptor.Load(File.OpenRead(file));
+            using var stream = File.OpenRead(file);
+            var sld = StyledLayerDescriptor.Load(stream);
             var visitor = new SldStyleVisitor();
             sld.Accept(visitor, null);
 

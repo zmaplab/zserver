@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using NetTopologySuite.Geometries;
 using SkiaSharp;
@@ -14,6 +13,7 @@ namespace ZMap.Renderer.SkiaSharp;
 public class SymbolRenderer(SymbolStyle style) : SkiaRenderer, ISymbolRenderer<SKCanvas>
 {
     private static readonly SKBitmap DefaultImage;
+    private static readonly ResourceCache<string, SKBitmap> Images = new(128, TimeSpan.FromMinutes(30));
 
     static SymbolRenderer()
     {
@@ -85,58 +85,48 @@ public class SymbolRenderer(SymbolStyle style) : SkiaRenderer, ISymbolRenderer<S
 
         var rect = new SKRect(left, top, right, bottom);
 
-        var image = GetImage();
-        graphics.DrawBitmap(image, rect, new SKPaint());
+        using var lease = AcquireImage();
+        using var paint = new SKPaint();
+        graphics.DrawBitmap(lease?.Resource ?? DefaultImage, rect, paint);
     }
 
-    private SKBitmap GetImage()
+    private ResourceCache<string, SKBitmap>.ResourceLease<SKBitmap> AcquireImage()
     {
-        SKBitmap image;
         var uri = style.Uri.Value;
         if (string.IsNullOrEmpty(uri) || !Uri.TryCreate(uri, UriKind.Absolute, out var u))
         {
             Logger.Value.LogDebug("Invalid image uri: {Uri}", uri);
-            image = DefaultImage;
+            return null;
         }
-        else
-        {
-            image = Cache.GetOrCreate($"img_{uri}", entry =>
-            {
-                SKBitmap i;
-                switch (u.Scheme)
-                {
-                    case "file":
-                    {
-                        var path = u.GetPath();
-                        if (File.Exists(path))
-                        {
-                            Logger.Value.LogDebug("Load image from file: {Path}", path);
-                            i = SKBitmap.Decode(path);
-                        }
-                        else
-                        {
-                            Logger.Value.LogDebug("Image file not found: {Path}", path);
-                            i = DefaultImage;
-                        }
 
-                        break;
-                    }
-                    default:
-                    {
-                        Logger.Value.LogDebug("Unsupported image uri scheme: {Scheme}", u.Scheme);
-                        i = DefaultImage;
-                        break;
-                    }
+        if (u.Scheme != Uri.UriSchemeFile)
+        {
+            Logger.Value.LogDebug("Unsupported image uri scheme: {Scheme}", u.Scheme);
+            return null;
+        }
+
+        try
+        {
+            return Images.Acquire(uri, _ =>
+            {
+                var path = u.GetPath();
+                if (!File.Exists(path))
+                {
+                    throw new InvalidImageException();
                 }
 
-                entry.SetValue(i);
-                entry.SetAbsoluteExpiration(TimeSpan.FromMinutes(30));
-                return i;
+                Logger.Value.LogDebug("Load image from file: {Path}", path);
+                return SKBitmap.Decode(path) ?? throw new InvalidImageException();
             });
         }
-
-        return image;
+        catch (Exception ex) when (ex is InvalidImageException or IOException or UnauthorizedAccessException)
+        {
+            Logger.Value.LogDebug(ex, "Unable to load symbol image: {Uri}", uri);
+            return null;
+        }
     }
+
+    private sealed class InvalidImageException : Exception;
 
     protected override SKPaint CreatePaint()
     {

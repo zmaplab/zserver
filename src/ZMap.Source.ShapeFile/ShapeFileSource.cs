@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.MemoryMappedFiles;
-using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Caching.Memory;
 using NetTopologySuite;
@@ -53,53 +53,48 @@ public class ShapeFileSource : VectorSourceBase
         return Task.CompletedTask;
     }
 
-    public override Task<IEnumerable<Feature>> GetFeaturesAsync(Envelope extent, string fitler)
+    public override async IAsyncEnumerable<Feature> GetFeaturesAsync(
+        Envelope extent,
+        string fitler,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (Srid == -1)
         {
-            return Task.FromResult(Enumerable.Empty<Feature>());
+            yield break;
         }
-
-        var features = new List<Feature>();
 
         // TODO:
         // var predicate = Filter?.ToPredicate();
-        FileReader tuple;
+        ISpatialIndex<SpatialIndexItem> spatialIndex;
         lock (typeof(ShapeFileSource))
         {
-            tuple = Cache.GetOrCreate(File,
-                entry =>
-                {
-                    var mmf = MemoryMappedFile.CreateFromFile(File, FileMode.Open);
-                    var stream = mmf.CreateViewStream();
-                    var reader = new BinaryReader(stream, Encoding.Unicode);
-                    var spatialIndex = SpatialIndexFactory.Create(File, reader, SpatialIndexType.STRTree);
-
-                    var result = new FileReader
-                    {
-                        Reader = reader,
-                        SpatialIndex = spatialIndex
-                    };
-                    entry.SetValue(result);
-                    entry.SetSlidingExpiration(TimeSpan.FromDays(365));
-                    return result;
-                });
+            spatialIndex = Cache.GetOrCreate(File, entry =>
+            {
+                using var mapping = MemoryMappedFileCache.Shared.Acquire(File);
+                using var stream = mapping.CreateViewStream();
+                using var reader = new BinaryReader(stream, Encoding.Unicode);
+                var result = SpatialIndexFactory.Create(File, reader, SpatialIndexType.STRTree);
+                entry.SetValue(result);
+                entry.SetSlidingExpiration(TimeSpan.FromDays(365));
+                return result;
+            });
         }
 
-        var spatialIndexItems = GetObjectIDsInView(tuple.SpatialIndex, extent);
+        var spatialIndexItems = GetObjectIDsInView(spatialIndex, extent);
         if (spatialIndexItems.Count == 0)
         {
-            return Task.FromResult<IEnumerable<Feature>>(Array.Empty<Feature>());
+            yield break;
         }
 
-        // ISpatialIndex<SpatialIndexEntry> _tree;
-        // 不能使用 using，会关闭流
-
+        using var mapping = MemoryMappedFileCache.Shared.Acquire(File);
+        await using var streamReader = mapping.CreateViewStream();
+        using var binaryReader = new BinaryReader(streamReader, Encoding.Unicode);
         using var dbaseFile = new DbaseReader(Path.ChangeExtension(File, ".dbf"));
 
         foreach (var spatialIndexItem in spatialIndexItems)
         {
-            var feature = GetOrCreate(extent, tuple.Reader, dbaseFile, spatialIndexItem);
+            cancellationToken.ThrowIfCancellationRequested();
+            var feature = GetOrCreate(extent, binaryReader, dbaseFile, spatialIndexItem);
 
             // TODO:
             // if (predicate != null)
@@ -111,11 +106,12 @@ public class ShapeFileSource : VectorSourceBase
             // }
             // else
             {
-                features.Add(feature);
+                if (feature != null)
+                {
+                    yield return feature;
+                }
             }
         }
-
-        return Task.FromResult<IEnumerable<Feature>>(features);
     }
 
     public override Envelope Envelope => null;
@@ -192,36 +188,27 @@ public class ShapeFileSource : VectorSourceBase
 
     private Geometry ReadGeometry(SpatialIndexItem item, BinaryReader reader)
     {
-        lock (typeof(ShapeFileSource))
+        var diff = item.Offset - reader.BaseStream.Position;
+        reader.BaseStream.Seek(diff, SeekOrigin.Current);
+
+        //Skip record number
+        reader.BaseStream.Seek(8, SeekOrigin.Current);
+
+        var bytes = reader.ReadBytes(item.Length);
+        using var geometryReader = new BigEndianBinaryReader(new MemoryStream(bytes));
+
+        var typeValue = geometryReader.ReadInt32();
+        if (typeValue == 0)
         {
-            var diff = item.Offset - reader.BaseStream.Position;
-            reader.BaseStream.Seek(diff, SeekOrigin.Current);
-
-            //Skip record number
-            reader.BaseStream.Seek(8, SeekOrigin.Current);
-
-            var bytes = reader.ReadBytes(item.Length);
-            using var geometryReader = new BigEndianBinaryReader(new MemoryStream(bytes));
-
-            var typeValue = geometryReader.ReadInt32();
-            if (typeValue == 0)
-            {
-                return null;
-            }
-
-            var type = (ShapeGeometryType)typeValue;
-            var handler = Shapefile.GetShapeHandler(type);
-
-            geometryReader.BaseStream.Seek(0, 0);
-
-            var geometry = handler.Read(geometryReader, item.Length, _geometryFactory);
-            return geometry;
+            return null;
         }
-    }
 
-    record FileReader
-    {
-        public BinaryReader Reader { get; init; }
-        public ISpatialIndex<SpatialIndexItem> SpatialIndex { get; init; }
+        var type = (ShapeGeometryType)typeValue;
+        var handler = Shapefile.GetShapeHandler(type);
+
+        geometryReader.BaseStream.Seek(0, 0);
+
+        var geometry = handler.Read(geometryReader, item.Length, _geometryFactory);
+        return geometry;
     }
 }

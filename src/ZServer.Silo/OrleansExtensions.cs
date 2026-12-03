@@ -8,7 +8,6 @@ using System.Reflection;
 using Dapper;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Orleans;
 using Orleans.Configuration;
 using Orleans.Dashboard;
 using Orleans.Hosting;
@@ -40,7 +39,7 @@ public static class OrleansExtensions
 
         if ("true".Equals(context.Configuration["standalone"], StringComparison.OrdinalIgnoreCase))
         {
-            siloBuilder.UseLocalhostClustering(11111, 30000, null, "zserver", "zserver");
+            siloBuilder.UseLocalhostClustering(59910, 59911, null, "zserver", "zserver");
             siloBuilder.UseInMemoryReminderService();
 
             logger.LogInformation(

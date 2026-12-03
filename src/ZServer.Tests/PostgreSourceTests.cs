@@ -1,5 +1,5 @@
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using FreeSql;
 using NetTopologySuite.Geometries;
@@ -81,8 +81,12 @@ public class PostgreSourceTests
                      """;
         source.Key = "XXX";
 
-        var list =
-            (await source.GetFeaturesAsync(new Envelope(52.31301, 52.41318, 13.12318, 13.22347), filter))
-            .ToList();
+        var list = new List<ZMap.Feature>();
+        await foreach (var feature in source.GetFeaturesAsync(
+                           new Envelope(52.31301, 52.41318, 13.12318, 13.22347),
+                           filter))
+        {
+            list.Add(feature);
+        }
     }
 }

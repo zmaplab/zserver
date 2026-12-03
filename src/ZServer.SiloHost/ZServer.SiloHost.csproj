@@ -12,14 +12,14 @@
     <ItemGroup>
         <PackageReference Include="DotNetCore.Compile.Environment" Version="3.2.0" />
         <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.9" />
-        <PackageReference Include="Microsoft.Orleans.Server" Version="10.2.1" />
-        <PackageReference Include="Microsoft.Orleans.Clustering.AdoNet" Version="10.2.1" />
-        <PackageReference Include="Microsoft.Orleans.Reminders.AdoNet" Version="10.2.1" />
-        <PackageReference Include="Microsoft.Orleans.Dashboard" Version="10.2.1" />
-        <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
-        <PackageReference Include="Serilog.Enrichers.Environment" Version="2.3.0" />
-        <PackageReference Include="Serilog.Enrichers.Thread" Version="3.1.0" />
-        <PackageReference Include="Serilog.Expressions" Version="4.0.0" />
+        <PackageReference Include="Microsoft.Orleans.Server" Version="10.4.2" />
+        <PackageReference Include="Microsoft.Orleans.Clustering.AdoNet" Version="10.4.2" />
+        <PackageReference Include="Microsoft.Orleans.Reminders.AdoNet" Version="10.4.2" />
+        <PackageReference Include="Microsoft.Orleans.Dashboard" Version="10.4.2" />
+        <PackageReference Include="Serilog.AspNetCore" Version="11.0.0" />
+        <PackageReference Include="Serilog.Enrichers.Environment" Version="3.0.1" />
+        <PackageReference Include="Serilog.Enrichers.Thread" Version="4.0.0" />
+        <PackageReference Include="Serilog.Expressions" Version="5.1.0" />
         <PackageReference Include="Serilog.Sinks.Async" Version="2.1.0" />
         <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.2" />
         <PackageReference Update="Microsoft.SourceLink.GitHub" Version="1.1.1" />

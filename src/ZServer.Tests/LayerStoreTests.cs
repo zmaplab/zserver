@@ -48,7 +48,8 @@ public class LayerStoreTests : BaseTests
     public async Task ParallelTest()
     {
         var syncService = GetService<RefreshConfigService>();
-        var configurationProvider = GetService<FileJsonStoreProvider>();
+        var configurationProvider = new FileJsonStoreProvider(
+            "layers.json", NullLogger<FileJsonStoreProvider>.Instance);
         await syncService.RefreshAsync(configurationProvider, NullLogger.Instance);
 
         var list = Enumerable.Range(0, 10000).ToList();
@@ -58,6 +59,7 @@ public class LayerStoreTests : BaseTests
             var store = GetScopedService<ILayerStore>();
             await store.FindAsync("resourceGroup1", "berlin_db2");
             var layer = await store.FindAsync("resourceGroup1", "berlin_db");
+            Assert.NotNull(layer);
             var source = layer.Source as PostgreSource;
             Assert.NotNull(source);
             Assert.True(string.IsNullOrEmpty(source.Where));

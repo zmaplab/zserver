@@ -60,11 +60,8 @@ public class StyledLayerDescriptor
 
     public static StyledLayerDescriptor Load(string file)
     {
-        var serializer = new XmlSerializer(typeof(StyledLayerDescriptor));
-          
-        var reader = new NamespaceIgnorantXmlTextReader(File.OpenRead(file));
-        return serializer.Deserialize(reader) as
-            StyledLayerDescriptor;
+        using var stream = File.OpenRead(file);
+        return Load(stream);
     }
 
     public static StyledLayerDescriptor Load(Stream stream)

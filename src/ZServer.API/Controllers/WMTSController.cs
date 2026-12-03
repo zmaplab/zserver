@@ -51,7 +51,8 @@ public class WMTSController(
         [FromQuery(Name = "Z_FILTER"), StringLength(2048)]
         string filter = null, bool bordered = false)
     {
-        var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol, bordered);
+        var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
+            bordered, style);
 
         logger.LogDebug("[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
             HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, tileCol, tileRow);

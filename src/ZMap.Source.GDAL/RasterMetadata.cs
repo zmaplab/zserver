@@ -1,12 +1,10 @@
 using System;
 using NetTopologySuite.Index.Strtree;
-using OSGeo.GDAL;
 
 namespace ZMap.Source.GDAL
 {
     public class RasterMetadata : IDisposable
     {
-        public Dataset Dataset { get; set; }
         public string Projection { get; set; }
         public int SRID { get; set; }
         public int Width { get; set; }
@@ -19,7 +17,6 @@ namespace ZMap.Source.GDAL
 
         public void Dispose()
         {
-            Dataset?.Dispose();
             Index = null;
             Extent = null;
             Transform = null;

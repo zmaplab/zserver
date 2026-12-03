@@ -1,3 +1,5 @@
+using System.Threading;
+
 namespace ZMap.Source;
 
 public abstract class VectorSourceBase : IVectorSource
@@ -24,8 +26,12 @@ public abstract class VectorSourceBase : IVectorSource
     /// </summary>
     /// <param name="extent"></param>
     /// <param name="fitler"></param>
+    /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    public abstract Task<IEnumerable<Feature>> GetFeaturesAsync(Envelope extent, string fitler);
+    public abstract IAsyncEnumerable<Feature> GetFeaturesAsync(
+        Envelope extent,
+        string fitler,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 数据源覆盖范围

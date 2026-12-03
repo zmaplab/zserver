@@ -43,12 +43,14 @@ public class LineRenderer(LineStyle style) : SkiaRenderer, ILineRenderer<SKCanva
 
         if (dashArray is { Length: 2 })
         {
-            paint.PathEffect = SKPathEffect.CreateDash(dashArray, dashOffset);
+            using var pathEffect = SKPathEffect.CreateDash(dashArray, dashOffset);
+            paint.PathEffect = pathEffect;
         }
 
         if (blur > 0)
         {
-            paint.ImageFilter = SKImageFilter.CreateBlur(blur, blur);
+            using var imageFilter = SKImageFilter.CreateBlur(blur, blur);
+            paint.ImageFilter = imageFilter;
         }
 
         return paint;

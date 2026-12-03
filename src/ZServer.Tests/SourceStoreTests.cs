@@ -12,8 +12,21 @@ using ZMap.Style;
 
 namespace ZServer.Tests;
 
-public class SourceStoreTests : BaseTests
+/// <summary>验证数据源配置加载、查询和克隆。</summary>
+public class SourceStoreTests : BaseTests, IAsyncLifetime
 {
+    /// <summary>为每个测试加载数据源配置。</summary>
+    /// <returns>配置加载任务。</returns>
+    public async Task InitializeAsync()
+    {
+        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
+        await GetScopedService<ISourceStore>().RefreshAsync(new List<JObject> { configuration });
+    }
+
+    /// <summary>完成测试清理。</summary>
+    /// <returns>已完成的任务。</returns>
+    public Task DisposeAsync() => Task.CompletedTask;
+
     class MyClass
     {
         /// <summary>

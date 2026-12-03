@@ -1,5 +1,4 @@
 ﻿using System.Diagnostics;
-using System.IO.MemoryMappedFiles;
 using MessagePack;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -21,7 +20,6 @@ namespace ZMap.Source.CloudOptimizedGeoTIFF;
 public class COGGeoTiffSource : ITiledSource
 {
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<COGGeoTiffSource>);
-    private static readonly Dictionary<string, MemoryMappedFile> MemoryMappedFiles = new();
 
     // private static readonly object StreamLocker = new();
     // private static readonly Dictionary<string, Tiff> OpenedTiffDict = new();
@@ -143,6 +141,11 @@ public class COGGeoTiffSource : ITiledSource
             var array = MessagePackSerializer.Deserialize<int[]>(cachedBytes);
             return new ImageData(array, ImageDataType.Pixels, GridSet.TileWidth, GridSet.TileHeight);
         }
+#else
+        Logger.Value.LogInformation("GetImage {TileRow} {TileCol} {TileMatrix}: {ElapsedMilliseconds}ms",
+            row,
+            col,
+            matrix, stopwatch.ElapsedMilliseconds);
 #endif
 
         var tileNumber = (short)grid.Index;
@@ -174,7 +177,8 @@ public class COGGeoTiffSource : ITiledSource
         //     LibTiffUtility.FlipImageVertically(tileBuffer1, GridSet.TileWidth, GridSet.TileHeight);
         // }
 
-        using var accessor = OpenViewAccessor();
+        using var mapping = MemoryMappedFileCache.Shared.Acquire(_file);
+        using var accessor = mapping.CreateViewAccessor();
         var byteAccessor = new MemoryMappedViewByteAccessor(accessor);
 
         var metadata =
@@ -202,13 +206,33 @@ public class COGGeoTiffSource : ITiledSource
         // Logger.Value.LogDebug("ReadRGBATile {TileRow} {TileCol} {TileMatrix}: {ElapsedMilliseconds}ms", row, col,
         //     matrix, stopwatch.ElapsedMilliseconds);
 
-        if (string.IsNullOrEmpty(tuple.FullPath) || File.Exists(tuple.FullPath))
+        if (!string.IsNullOrEmpty(tuple.FullPath) && !File.Exists(tuple.FullPath))
         {
-            return new ImageData(tileBuffer, ImageDataType.Pixels, GridSet.TileWidth, GridSet.TileHeight);
-        }
+            var directory = Path.GetDirectoryName(tuple.FullPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
 
-        var data = MessagePackSerializer.Serialize(tileBuffer);
-        await File.WriteAllBytesAsync(tuple.FullPath, data);
+            var data = MessagePackSerializer.Serialize(tileBuffer);
+            var temporaryPath = $"{tuple.FullPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await File.WriteAllBytesAsync(temporaryPath, data);
+                File.Move(temporaryPath, tuple.FullPath);
+            }
+            catch (IOException) when (File.Exists(tuple.FullPath))
+            {
+                // Another request completed the same cache entry first.
+            }
+            finally
+            {
+                if (File.Exists(temporaryPath))
+                {
+                    File.Delete(temporaryPath);
+                }
+            }
+        }
 
         return new ImageData(tileBuffer, ImageDataType.Pixels, GridSet.TileWidth, GridSet.TileHeight);
     }
@@ -232,40 +256,6 @@ public class COGGeoTiffSource : ITiledSource
         }
 
         return data;
-    }
-
-    private Stream OpenStream()
-    {
-        lock (MemoryMappedFiles)
-        {
-            if (MemoryMappedFiles.TryGetValue(_file, out var memoryMappedFile))
-            {
-                return memoryMappedFile.CreateViewStream(0, 0, MemoryMappedFileAccess.Read);
-            }
-
-            memoryMappedFile =
-                MemoryMappedFile.CreateFromFile(_file, FileMode.Open, null, 0L, MemoryMappedFileAccess.Read);
-            MemoryMappedFiles.Add(_file, memoryMappedFile);
-
-            return memoryMappedFile.CreateViewStream(0, 0, MemoryMappedFileAccess.Read);
-        }
-    }
-
-    private MemoryMappedViewAccessor OpenViewAccessor()
-    {
-        lock (MemoryMappedFiles)
-        {
-            if (MemoryMappedFiles.TryGetValue(_file, out var memoryMappedFile))
-            {
-                return memoryMappedFile.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
-            }
-
-            memoryMappedFile =
-                MemoryMappedFile.CreateFromFile(_file, FileMode.Open, null, 0L, MemoryMappedFileAccess.Read);
-            MemoryMappedFiles.Add(_file, memoryMappedFile);
-
-            return memoryMappedFile.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
-        }
     }
 
     public ISource Clone()

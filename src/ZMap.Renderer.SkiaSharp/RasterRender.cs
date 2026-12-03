@@ -40,7 +40,7 @@ public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCan
         {
             case ImageDataType.Image:
             {
-                var skiaImage = SKImage.FromEncodedData((byte[])image.Data);
+                using var skiaImage = SKImage.FromEncodedData((byte[])image.Data);
                 graphics.DrawImage(skiaImage, SKRect.Create(0, 0, width, height), destRect, paint);
                 break;
             }

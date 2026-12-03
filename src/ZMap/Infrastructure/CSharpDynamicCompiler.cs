@@ -1,3 +1,5 @@
+using System.Threading;
+
 namespace ZMap.Infrastructure;
 
 public abstract class CSharpDynamicCompiler
@@ -19,7 +21,7 @@ public abstract class CSharpDynamicCompiler
 
     public static void Load<T>() where T : CSharpDynamicCompiler
     {
-        if (_instance != null)
+        if (Volatile.Read(ref _instance) != null)
         {
             return;
         }
@@ -31,8 +33,9 @@ public abstract class CSharpDynamicCompiler
                 return;
             }
 
-            _instance = Activator.CreateInstance<T>();
-            _instance.Initialize();
+            var instance = Activator.CreateInstance<T>();
+            instance.Initialize();
+            Volatile.Write(ref _instance, instance);
         }
     }
 
@@ -59,6 +62,6 @@ public abstract class CSharpDynamicCompiler
 
     public static Func<Feature, T> GetOrCreateFuncWithoutCache<T>(string expression)
     {
-        return _instance?.BuildFunc<T>(expression);
+        return Volatile.Read(ref _instance)?.BuildFunc<T>(expression);
     }
 }

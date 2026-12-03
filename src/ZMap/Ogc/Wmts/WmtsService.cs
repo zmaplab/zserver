@@ -50,7 +50,7 @@ public class WmtsService(
 
             var bordered = arguments.TryGetValue("Bordered", out var b) && (bool)b;
             var tuple = Utility.GetWmtsPath(layers, zFilter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
-                bordered);
+                bordered, styles);
             if (string.IsNullOrEmpty(tuple.FullPath))
             {
                 displayUrl = GetTileDisplayUrl(traceIdentifier, layers, styles, format, tileMatrixSet, tileMatrix,

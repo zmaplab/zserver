@@ -1,7 +1,12 @@
-﻿namespace ZMap.Ogc.Wms;
+﻿using System.Globalization;
+
+namespace ZMap.Ogc.Wms;
 
 public static class ParameterValidator
 {
+    private const int MaxMapWidth = 4096;
+    private const int MaxMapHeight = 4096;
+
     public static ValidateResult VerifyAndBuildWmsGetMapArguments(
         string layers,
         string srs, string bbox,
@@ -33,10 +38,10 @@ public static class ParameterValidator
         }
 
         var points = bbox.Split(',', StringSplitOptions.RemoveEmptyEntries);
-        if (points.Length != 4 || !float.TryParse(points[0], out var x1) ||
-            !float.TryParse(points[1], out var y1)
-            || !float.TryParse(points[2], out var x2)
-            || !float.TryParse(points[3], out var y2))
+        if (points.Length != 4 || !float.TryParse(points[0], CultureInfo.InvariantCulture, out var x1) ||
+            !float.TryParse(points[1], CultureInfo.InvariantCulture, out var y1)
+            || !float.TryParse(points[2], CultureInfo.InvariantCulture, out var x2)
+            || !float.TryParse(points[3], CultureInfo.InvariantCulture, out var y2))
         {
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box is invalid: {bbox}");
         }
@@ -46,11 +51,13 @@ public static class ParameterValidator
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box has zero area: {bbox}");
         }
 
-        if (width <= 0 || height <= 0)
+        if (width <= 0 || height <= 0 || width > MaxMapWidth || height > MaxMapHeight)
         {
             return new ValidateResult(
                 null, "MissingOrInvalidParameter",
-                $"Missing or invalid requested map size. Parameters WIDTH and HEIGHT shall be present and be integers > 0. Got WIDTH={width}, HEIGHT={height}");
+                $"Requested map size is invalid or exceeds the limit. WIDTH must be between 1 and {MaxMapWidth}, " +
+                $"and HEIGHT must be between 1 and {MaxMapHeight}. " +
+                $"Got WIDTH={width}, HEIGHT={height}");
         }
 
         var list = new List<(string Group, string Layer)>();
@@ -126,10 +133,10 @@ public static class ParameterValidator
         }
 
         var points = bbox.Split(',', StringSplitOptions.RemoveEmptyEntries);
-        if (points.Length != 4 || !float.TryParse(points[0], out var x1) ||
-            !float.TryParse(points[1], out var y1)
-            || !float.TryParse(points[2], out var x2)
-            || !float.TryParse(points[3], out var y2))
+        if (points.Length != 4 || !float.TryParse(points[0], CultureInfo.InvariantCulture, out var x1) ||
+            !float.TryParse(points[1], CultureInfo.InvariantCulture, out var y1)
+            || !float.TryParse(points[2], CultureInfo.InvariantCulture, out var x2)
+            || !float.TryParse(points[3], CultureInfo.InvariantCulture, out var y2))
         {
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box is invalid: {bbox}");
         }
@@ -139,10 +146,12 @@ public static class ParameterValidator
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box has zero area: {bbox}");
         }
 
-        if (width <= 0 || height <= 0)
+        if (width <= 0 || height <= 0 || width > MaxMapWidth || height > MaxMapHeight)
         {
             return new ValidateResult(null, "MissingOrInvalidParameter",
-                $"Missing or invalid requested map size. Parameters WIDTH and HEIGHT shall be present and be integers > 0. Got WIDTH={width}, HEIGHT={height}");
+                $"Requested map size is invalid or exceeds the limit. WIDTH must be between 1 and {MaxMapWidth}, " +
+                $"and HEIGHT must be between 1 and {MaxMapHeight}. " +
+                $"Got WIDTH={width}, HEIGHT={height}");
         }
 
         // if (x < 0 || y < 0 || x > width || y > height)
