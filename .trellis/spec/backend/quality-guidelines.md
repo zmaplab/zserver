@@ -1,0 +1,7 @@
+# Backend quality gate
+
+Use file-scoped namespaces, the repo's .NET 10 project settings and existing xUnit tests (`src/ZServer.Tests/`). `package.props` disables nullable reference analysis globally; do not turn it on project-wide as a local cleanup. New public/internal classes, interfaces, public methods and DTO/entity properties need meaningful XML documentation, including parameter constraints, return shape and thrown errors. Validate nullable external inputs. Use `IHttpClientFactory` for HTTP and async cancellation-aware I/O; dispose reader, connection and drawing resources deterministically.
+
+Test new behavior at the owning boundary: `src/ZServer.Tests/LayerStoreTests.cs` for configuration, `src/ZServer.Tests/StyleGroupTests.cs` and `src/ZServer.Tests/StyleValueTests.cs` for styles, `src/ZServer.Tests/RenderServiceTests.cs` for image behavior, and API tests for protocol status/body. Include duplicates, invalid config, concurrent requests, cancellation, and snapshot refresh where touched. Tests that require PostgreSQL, external tiles or native assets must identify those prerequisites; do not report unrun tests as passing.
+
+Before commit, run targeted tests and `dotnet build ZServer.sln`/`dotnet test src/ZServer.Tests/ZServer.Tests.csproj` when the environment permits. Inspect existing dirty changes before staging; do not erase or silently absorb unrelated work. Preserve Source/Layer/Renderer ownership and do not bypass grain interfaces for tile serving. `src/Client/OgcSymbologyEncoding.cs` is generated; do not hand-edit it.
