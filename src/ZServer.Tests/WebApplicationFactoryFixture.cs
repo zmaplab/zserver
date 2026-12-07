@@ -1,14 +1,27 @@
 using System;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using ZServer.API;
+using ZServer.Store;
 
 namespace ZServer.Tests;
 
 public class WebApplicationFactoryFixture : IDisposable, IAsyncDisposable
 {
-    public WebApplicationFactory<Program> Instance { get; private set; } = new();
+    public WebApplicationFactory<Program> Instance { get; private set; } = new WebApplicationFactory<Program>()
+        .WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IJsonStoreProvider>();
+            services.AddSingleton<IJsonStoreProvider>(new BaseTests.TestFileConfigurationProvider(
+                new FileJsonStoreProvider("conf/zserver.json", NullLogger<FileJsonStoreProvider>.Instance)));
+            services.RemoveAll<ISldStore>();
+            services.AddScoped<ISldStore>(_ => new SldStore("sld-unconfigured-for-api-tests"));
+        }));
 
     public void Dispose()
     {

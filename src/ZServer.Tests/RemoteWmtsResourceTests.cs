@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
+using ZMap;
 using ZMap.Source;
 
 namespace ZServer.Tests;
@@ -16,6 +17,33 @@ namespace ZServer.Tests;
 /// </summary>
 public class RemoteWmtsResourceTests
 {
+    /// <summary>地图加入未预加载的远程图层时先注入 HTTP 工厂，再请求能力文档。</summary>
+    [Fact]
+    public async Task MapLoadsRemoteLayerUsingItsHttpFactory()
+    {
+        var handler = new CapabilitiesHandler();
+        using var client = new HttpClient(handler);
+        var name = "map-test-" + Guid.NewGuid().ToString("N");
+        var source = new RemoteWmtsSource($"https://unit.test/{name}/{{0}}/{{1}}/{{2}}")
+        {
+            Name = name,
+            AllowedEndpoints = ["https://unit.test/"]
+        };
+        var layer = new Layer(null, null, name, source, null) { HttpClientFactory = new TestHttpClientFactory(client) };
+        try
+        {
+            await new Map().AddLayers([layer]);
+            Assert.NotNull(source.GridSet);
+            Assert.Equal(1, handler.RequestCount);
+        }
+        finally
+        {
+            var folder = (string)typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(source);
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+    }
+
     /// <summary>
     /// 能力请求失败时，响应内容也必须释放。
     /// </summary>
@@ -30,7 +58,8 @@ public class RemoteWmtsResourceTests
             }));
         var source = new RemoteWmtsSource($"https://unit.test/{Guid.NewGuid():N}/{{0}}/{{1}}/{{2}}")
         {
-            Name = "unit-test"
+            Name = "unit-test",
+            AllowedEndpoints = ["https://unit.test/"]
         };
         source.HttpClientFactory = new TestHttpClientFactory(client);
 
@@ -47,10 +76,75 @@ public class RemoteWmtsResourceTests
     {
         var source = new RemoteWmtsSource($"https://unit.test/{Guid.NewGuid():N}/{{0}}/{{1}}/{{2}}")
         {
-            Name = "unit-test"
+            Name = "unit-test",
+            AllowedEndpoints = ["https://unit.test/"]
         };
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => source.LoadAsync());
+    }
+
+    /// <summary>拒绝将远程源名称或矩阵标识作为缓存目录穿越路径。</summary>
+    [Fact]
+    public async Task RejectsUnsafeCacheComponents()
+    {
+        var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}") { Name = "../outside" };
+        await Assert.ThrowsAsync<ArgumentException>(() => source.LoadAsync());
+        await Assert.ThrowsAsync<ArgumentException>(() => source.GetImageAsync("../outside", 0, 0));
+    }
+
+    /// <summary>端点不在允许列表中时，HTTP 请求不会发出。</summary>
+    [Fact]
+    public async Task RejectsUnlistedEndpoint()
+    {
+        var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}")
+        {
+            Name = "unit-test",
+            AllowedEndpoints = ["https://other.test/"]
+        };
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => source.LoadAsync());
+        Assert.Contains("endpoint", exception.Message);
+    }
+
+    /// <summary>取消远程请求时将取消信号传给 HTTP 处理器。</summary>
+    [Fact]
+    public async Task CancellationReachesHttpHandler()
+    {
+        var handler = new ConcurrentTileHandler(2);
+        using var client = new HttpClient(handler);
+        using var cancellation = new CancellationTokenSource();
+        var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}")
+        {
+            Name = "unit-test",
+            AllowedEndpoints = ["https://unit.test/"],
+            HttpClientFactory = new TestHttpClientFactory(client)
+        };
+        typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(source, Path.Combine(Path.GetTempPath(), "zserver-cancel-" + Guid.NewGuid().ToString("N")));
+        var pending = source.GetImageAsync("1", 0, 0, cancellation.Token);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    }
+
+    /// <summary>远程瓦片超过响应大小限制时不发布缓存文件。</summary>
+    [Fact]
+    public async Task OversizedTileIsRejected()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"zserver-wmts-{Guid.NewGuid():N}");
+        using var client = new HttpClient(new ResponseHandler(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(new byte[16 * 1024 * 1024 + 1])
+        }));
+        var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}")
+        {
+            Name = "unit-test",
+            AllowedEndpoints = ["https://unit.test/"],
+            HttpClientFactory = new TestHttpClientFactory(client)
+        };
+        typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(source, folder);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => source.GetImageAsync("1", 0, 0));
+        Assert.False(Directory.Exists(folder));
     }
 
     /// <summary>
@@ -66,6 +160,7 @@ public class RemoteWmtsResourceTests
         var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}")
         {
             Name = "unit-test",
+            AllowedEndpoints = ["https://unit.test/"],
             HttpClientFactory = new TestHttpClientFactory(client)
         };
         typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
@@ -107,6 +202,28 @@ public class RemoteWmtsResourceTests
 
             await _allStarted.Task.WaitAsync(cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Bytes) };
+        }
+    }
+
+    private sealed class CapabilitiesHandler : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            RequestCount++;
+            const string xml = """
+                <Capabilities><Contents>
+                  <Layer><BoundingBox><LowerCorner>-180 -90</LowerCorner><UpperCorner>180 90</UpperCorner></BoundingBox></Layer>
+                  <TileMatrixSet><Identifier>world</Identifier><SupportedCRS>EPSG:4326</SupportedCRS>
+                    <TileMatrix><Identifier>0</Identifier><ScaleDenominator>1000</ScaleDenominator>
+                      <TileWidth>256</TileWidth><TileHeight>256</TileHeight><MatrixWidth>1</MatrixWidth><MatrixHeight>1</MatrixHeight>
+                    </TileMatrix>
+                  </TileMatrixSet>
+                </Contents></Capabilities>
+                """;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(xml) });
         }
     }
 

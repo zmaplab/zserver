@@ -78,6 +78,8 @@ public static class ServiceCollectionExtensions
         serviceCollection.TryAddScoped<WmsService>();
         serviceCollection.TryAddScoped<WmtsService>();
         serviceCollection.AddMemoryCache();
+        serviceCollection.AddHttpClient("ZServer.RemoteWmts")
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         return new ZServerBuilder(serviceCollection);
     }
 

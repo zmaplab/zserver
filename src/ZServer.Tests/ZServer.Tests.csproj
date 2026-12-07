@@ -40,6 +40,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <None Update="fixtures\tiny-cog.tif" CopyToOutputDirectory="PreserveNewest" />
         <None Update="appsettings.json">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </None>

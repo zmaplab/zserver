@@ -10,14 +10,20 @@ using ZMap.Infrastructure;
 
 namespace ZMap.Source.GDAL
 {
-    public class GDALSource : RasterSource
+    public class GDALSource : RasterSource, IFilePolicySource
     {
-        private static readonly ResourceCache<string, Dataset> DatasetCache = new(
-            32,
-            TimeSpan.FromMinutes(5),
-            OperatingSystem.IsWindows()
-                ? StringComparer.OrdinalIgnoreCase
-                : StringComparer.Ordinal);
+        /// <summary>读取栅格文件时使用的目录策略。</summary>
+        public SourceFilePolicy FilePolicy { get; set; }
+        private static class DatasetPool
+        {
+            internal static readonly ResourceCache<string, Dataset> Cache = new(
+                32,
+                TimeSpan.FromMinutes(5),
+                OperatingSystem.IsWindows()
+                    ? StringComparer.OrdinalIgnoreCase
+                    : StringComparer.Ordinal,
+                protectActiveResources: true);
+        }
 
         /// <summary>
         /// 文件路径
@@ -33,9 +39,15 @@ namespace ZMap.Source.GDAL
         /// </summary>
         /// <param name="file"></param>
         /// <exception cref="ArgumentException"></exception>
-        public GDALSource(string file)
+        public GDALSource(string file) : this(file, null)
+        {
+        }
+
+        private GDALSource(string file, SourceFilePolicy filePolicy)
         {
             File = file;
+            FilePolicy = filePolicy;
+            ValidateFiles();
             if (!System.IO.File.Exists(File))
             {
                 throw new ArgumentException($"文件 {file} 不存在");
@@ -43,7 +55,7 @@ namespace ZMap.Source.GDAL
 
             Type = Path.GetExtension(file);
 
-            using var datasetLease = DatasetCache.Acquire(File, f =>
+            using var datasetLease = DatasetPool.Cache.Acquire(File, f =>
             {
                 var dataset = Gdal.OpenShared(f, Access.GA_ReadOnly);
                 if (dataset == null)
@@ -90,28 +102,7 @@ namespace ZMap.Source.GDAL
             var metadataDomainList = new HashSet<string>(dataset.GetMetadataDomainList());
             if (metadataDomainList.Contains("SUBDATASETS"))
             {
-                var subDataSets = dataset.GetMetadata("SUBDATASETS");
-
-                envelope = new Envelope();
-                foreach (var t in subDataSets)
-                {
-                    var namePos = t.IndexOf("_NAME=", StringComparison.Ordinal);
-                    if (namePos < 0)
-                    {
-                        continue;
-                    }
-
-                    var subDataSet = t.Substring(namePos + 6);
-                    using var ds = Gdal.Open(subDataSet, Access.GA_ReadOnly);
-                    if (ds == null)
-                    {
-                        continue;
-                    }
-
-                    var tmp = GetEnvelope(ds);
-                    index.Insert(tmp, ds.GetDescription());
-                    envelope.ExpandToInclude(tmp);
-                }
+                throw new NotSupportedException("GDAL subdatasets require explicit sandbox support.");
             }
             else
             {
@@ -135,6 +126,7 @@ namespace ZMap.Source.GDAL
         /// <returns>读取到的像素数据；范围不相交时返回空数据。</returns>
         public override Task<ImageData> GetImageAsync(Envelope extent)
         {
+            ValidateFiles();
             if (!Metadata.Extent.Contains(extent))
             {
                 return Task.FromResult<ImageData>(null);
@@ -142,7 +134,7 @@ namespace ZMap.Source.GDAL
 
             var (xOff, yOff, xSize, ySize) = GroundToImage(extent);
 
-            using var datasetLease = DatasetCache.Acquire(
+            using var datasetLease = DatasetPool.Cache.Acquire(
                 File,
                 static filePath => Gdal.OpenShared(filePath, Access.GA_ReadOnly)
                     ?? throw new InvalidOperationException($"无法打开栅格文件 {filePath}"));
@@ -154,6 +146,15 @@ namespace ZMap.Source.GDAL
 
             return Task.FromResult<ImageData>(
                 new ImageData(result, ImageDataType.Pixels, xSize, ySize));
+        }
+
+        private void ValidateFiles()
+        {
+            if (FilePolicy == null) return;
+            FilePolicy.Validate(File);
+            foreach (var suffix in new[] { ".aux.xml", ".ovr", ".msk" })
+                FilePolicy.Validate(File + suffix);
+            FilePolicy.Validate(Path.ChangeExtension(File, ".prj"));
         }
 
         /// <summary>
@@ -175,7 +176,8 @@ namespace ZMap.Source.GDAL
         /// <returns>新的 GDAL 数据源。</returns>
         public override ISource Clone()
         {
-            return new GDALSource(File)
+            ValidateFiles();
+            return new GDALSource(File, FilePolicy)
             {
                 Key = Key,
                 Name = Name,

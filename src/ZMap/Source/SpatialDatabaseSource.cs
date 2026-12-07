@@ -11,6 +11,9 @@ public abstract class SpatialDatabaseSource(string connectionString) : VectorSou
     /// </summary>
     public string ConnectionString { get; } = connectionString;
 
+    /// <summary>物理连接配置标识；旧配置可留空并按连接配置共享资源。</summary>
+    public string ProfileId { get; set; }
+
     // /// <summary>
     // /// 数据库名
     // /// </summary>
@@ -49,7 +52,7 @@ public abstract class SpatialDatabaseSource(string connectionString) : VectorSou
     public override string ToString()
     {
         return
-            $"ConnectionString: {ConnectionString}, Table: {Table}, SRID: {Srid}, Geometry: {Geometry}";
+            $"Table: {Table}, SRID: {Srid}, Geometry: {Geometry}";
     }
     
     protected static string SanitizeWhereClause(string where)

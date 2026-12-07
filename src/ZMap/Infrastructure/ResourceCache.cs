@@ -3,8 +3,7 @@ using System.Threading;
 namespace ZMap.Infrastructure;
 
 /// <summary>
-/// 使用 <see cref="IMemoryCache"/> 管理可释放资源，并通过租约延迟资源释放。
-/// 缓存容量按条目数限制；过期或被压缩的资源会等待所有活跃租约结束后再释放。
+/// 管理数量有界的缓存条目，并通过租约保护正在使用的资源。
 /// </summary>
 /// <typeparam name="TKey">资源键类型。</typeparam>
 /// <typeparam name="TResource">资源类型。</typeparam>
@@ -14,9 +13,10 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
 {
     private readonly Lock _sync = new();
     private readonly Dictionary<TKey, ResourceEntry> _entries;
-    private readonly MemoryCache _cache;
+    private readonly Timer _expirationTimer;
     private readonly int _maximumEntryCount;
     private readonly TimeSpan _idleTimeout;
+    private readonly bool _protectActiveResources;
     private bool _disposed;
 
     /// <summary>
@@ -25,10 +25,12 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
     /// <param name="maximumEntryCount">最多保留的缓存条目数，必须大于零。</param>
     /// <param name="idleTimeout">条目无访问租约后的滑动过期时间，必须大于零。</param>
     /// <param name="comparer">资源键比较器；未提供时使用默认比较器。</param>
+    /// <param name="protectActiveResources">为 true 时禁止逐出活跃资源，适用于必须严格限制物理资源数量的连接池。</param>
     public ResourceCache(
         int maximumEntryCount,
         TimeSpan idleTimeout,
-        IEqualityComparer<TKey> comparer = null)
+        IEqualityComparer<TKey> comparer = null,
+        bool protectActiveResources = false)
     {
         if (maximumEntryCount <= 0)
         {
@@ -42,13 +44,10 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
 
         _maximumEntryCount = maximumEntryCount;
         _idleTimeout = idleTimeout;
+        _protectActiveResources = protectActiveResources;
         _entries = new Dictionary<TKey, ResourceEntry>(comparer);
-        _cache = new MemoryCache(new MemoryCacheOptions
-        {
-            SizeLimit = maximumEntryCount,
-            ExpirationScanFrequency = TimeSpan.FromMinutes(1),
-            CompactionPercentage = 0.05
-        });
+        var scanInterval = idleTimeout < TimeSpan.FromMinutes(1) ? idleTimeout : TimeSpan.FromMinutes(1);
+        _expirationTimer = new Timer(ExpireIdleEntries, null, scanInterval, scanInterval);
     }
 
     /// <summary>
@@ -66,7 +65,7 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
     /// <param name="factory">资源创建工厂，不得返回空值。</param>
     /// <returns>调用方必须释放的资源租约。</returns>
     /// <exception cref="ArgumentNullException">键或工厂为空。</exception>
-    /// <exception cref="InvalidOperationException">工厂返回空资源。</exception>
+    /// <exception cref="InvalidOperationException">工厂返回空资源，或容量已满且所有资源均有活跃租约。</exception>
     /// <exception cref="ObjectDisposedException">缓存已释放。</exception>
     public ResourceLease<TResource> Acquire(TKey key, Func<TKey, TResource> factory)
     {
@@ -77,15 +76,11 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
         {
             ThrowIfDisposed();
 
-            if (_entries.TryGetValue(key, out var existing) &&
-                _cache.TryGetValue(key, out ResourceEntry cached) &&
-                ReferenceEquals(existing, cached) &&
-                existing.TryAcquire(out var lease))
+            if (_entries.TryGetValue(key, out var existing) && existing.TryAcquire(out var lease))
             {
                 return lease;
             }
 
-            RetireEntry(key);
             EvictForCapacity();
             var resource = factory(key);
             if (resource == null)
@@ -95,15 +90,6 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
 
             var entry = new ResourceEntry(resource);
             _entries[key] = entry;
-            _cache.Set(
-                key,
-                entry,
-                new MemoryCacheEntryOptions
-                {
-                    Size = 1,
-                    SlidingExpiration = _idleTimeout
-                }.RegisterPostEvictionCallback(OnEvicted));
-
             entry.TryAcquire(out lease);
             return lease;
         }
@@ -125,7 +111,7 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
             _disposed = true;
             entries = new List<ResourceEntry>(_entries.Values);
             _entries.Clear();
-            _cache.Dispose();
+            _expirationTimer.Dispose();
         }
 
         foreach (var entry in entries)
@@ -134,31 +120,20 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
         }
     }
 
-    private void OnEvicted(object key, object value, EvictionReason reason, object state)
+    private void ExpireIdleEntries(object state)
     {
-        if (key is not TKey typedKey || value is not ResourceEntry entry)
-        {
-            return;
-        }
-
         lock (_sync)
         {
-            if (_entries.TryGetValue(typedKey, out var current) &&
-                ReferenceEquals(current, entry))
+            if (_disposed) return;
+            var now = DateTime.UtcNow;
+            foreach (var entry in _entries.ToArray())
             {
-                _entries.Remove(typedKey);
+                if (!entry.Value.HasActiveLeases && now - entry.Value.LastUsedUtc >= _idleTimeout)
+                {
+                    _entries.Remove(entry.Key);
+                    entry.Value.Retire();
+                }
             }
-        }
-
-        entry.Retire();
-    }
-
-    private void RetireEntry(TKey key)
-    {
-        if (_entries.Remove(key, out var entry))
-        {
-            _cache.Remove(key);
-            entry.Retire();
         }
     }
 
@@ -170,19 +145,20 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
             var found = false;
             foreach (var entry in _entries)
             {
-                if (!found || entry.Value.LastUsedUtc < candidate.Value.LastUsedUtc)
+                if ((!_protectActiveResources || !entry.Value.HasActiveLeases) &&
+                    (!found || entry.Value.LastUsedUtc < candidate.Value.LastUsedUtc))
                 {
                     candidate = entry;
                     found = true;
                 }
             }
 
-            if (!found || !_entries.Remove(candidate.Key, out var retired))
+            if (!found)
             {
-                return;
+                throw new InvalidOperationException("Resource cache capacity is exhausted by active leases.");
             }
 
-            _cache.Remove(candidate.Key);
+            _entries.Remove(candidate.Key, out var retired);
             retired.Retire();
         }
     }
@@ -243,6 +219,14 @@ public sealed class ResourceCache<TKey, TResource> : IDisposable
         }
 
         public TResource Resource { get; }
+
+        public bool HasActiveLeases
+        {
+            get
+            {
+                lock (_sync) return _leaseCount != 0;
+            }
+        }
 
         public DateTime LastUsedUtc
         {

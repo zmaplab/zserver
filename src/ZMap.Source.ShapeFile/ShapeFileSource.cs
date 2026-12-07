@@ -18,8 +18,10 @@ using ZMap.Infrastructure;
 
 namespace ZMap.Source.ShapeFile;
 
-public class ShapeFileSource : VectorSourceBase
+public class ShapeFileSource : VectorSourceBase, IFilePolicySource
 {
+    /// <summary>读取主文件和配套文件时使用的目录策略。</summary>
+    public SourceFilePolicy FilePolicy { get; set; }
     /// <summary>
     /// 文件路径
     /// </summary>
@@ -58,6 +60,11 @@ public class ShapeFileSource : VectorSourceBase
         string fitler,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        if (!string.IsNullOrWhiteSpace(fitler))
+            throw new NotSupportedException("ShapeFile request filtering is not supported.");
+        FilePolicy?.Validate(File);
+        FilePolicy?.Validate(Path.ChangeExtension(File, ".dbf"));
+        FilePolicy?.Validate(Path.ChangeExtension(File, ".shx"));
         if (Srid == -1)
         {
             yield break;

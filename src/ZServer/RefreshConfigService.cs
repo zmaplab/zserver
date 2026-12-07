@@ -13,6 +13,20 @@ public class RefreshConfigService(
     IServiceProvider serviceProvider)
     : BackgroundService
 {
+    private static readonly SemaphoreSlim RefreshLock = new(1, 1);
+    /// <summary>在主机启动前加载并验证首次配置。</summary>
+    /// <param name="cancellationToken">取消启动。</param>
+    /// <returns>配置验证和后台服务启动任务。</returns>
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        var logger = serviceProvider.GetRequiredService<ILogger<RefreshConfigService>>();
+        var provider = serviceProvider.GetRequiredService<IJsonStoreProvider>();
+        provider.Check();
+        cancellationToken.ThrowIfCancellationRequested();
+        await RefreshAsync(provider, logger);
+        await base.StartAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var logger = serviceProvider.GetRequiredService<ILogger<RefreshConfigService>>();
@@ -45,6 +59,19 @@ public class RefreshConfigService(
     }
 
     public async Task RefreshAsync(IJsonStoreProvider jsonStoreProvider, ILogger logger)
+    {
+        await RefreshLock.WaitAsync();
+        try
+        {
+            await RefreshCoreAsync(jsonStoreProvider, logger);
+        }
+        finally
+        {
+            RefreshLock.Release();
+        }
+    }
+
+    private async Task RefreshCoreAsync(IJsonStoreProvider jsonStoreProvider, ILogger logger)
     {
         var configurations = await jsonStoreProvider.GetConfigurationAsync();
         if (configurations != null)

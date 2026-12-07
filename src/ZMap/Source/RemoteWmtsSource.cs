@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using ZMap.Ogc.Wmts;
 using ZMap.TileGrid;
@@ -9,7 +11,7 @@ using ZMap.TileGrid;
 
 namespace ZMap.Source;
 
-public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSource
+public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSource, IValidatedSource
 {
     private string _cacheFolder;
     public string Key { get; set; }
@@ -27,6 +29,24 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
 
     public IHttpClientFactory HttpClientFactory { get; set; }
 
+    /// <summary>允许访问的 HTTP 端点；由配置加载器设置，空集合拒绝所有端点。</summary>
+    public string[] AllowedEndpoints { get; set; } = [];
+
+    /// <summary>校验远程瓦片模板所指向的允许端点。</summary>
+    /// <param name="requireDataset">远程服务的端点在任一验证阶段均必须存在。</param>
+    /// <exception cref="ArgumentException">URL 格式无效或端点未授权。</exception>
+    public void ValidateDefinition(bool requireDataset)
+    {
+        try
+        {
+            ValidateEndpoint(string.Format(url, 0, 0, 0));
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or FormatException)
+        {
+            throw new ArgumentException("Remote WMTS endpoint is invalid or not allowed.", "url", exception);
+        }
+    }
+
     public Task LoadAsync()
     {
         return LoadAsync(CancellationToken.None);
@@ -39,14 +59,17 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
     /// <returns>异步加载任务。</returns>
     public async Task LoadAsync(CancellationToken cancellationToken)
     {
+        ValidateCacheComponent(Name, nameof(Name));
+        ValidateEndpoint(string.Format(url, 0, 0, 0));
+        // URL 模板包含图层、样式、格式和认证等影响远端结果的参数；只将摘要用于路径和缓存键。
+        var datasetId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
+        _cacheFolder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cache", "wmts", "remote", datasetId);
         if (GridSet != null)
         {
             return;
         }
 
-        _cacheFolder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, $"cache/wmts/remote/{Name}");
-
-        var tuple = await Cache.GetOrCreateAsync($"{url}_Capabilities", async entry =>
+        var tuple = await Cache.GetOrCreateAsync($"RemoteWmtsCapabilities:{datasetId}", async entry =>
         {
             if (!Directory.Exists(_cacheFolder))
             {
@@ -58,24 +81,20 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
             Capabilities capabilities = null;
             if (response.IsSuccessStatusCode)
             {
-                string xml;
-                // 检查响应是否被 Gzip 压缩
+                await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                byte[] content;
                 if (response.Content.Headers.ContentEncoding.Contains("gzip"))
                 {
-                    await using var responseStream =
-                        await response.Content.ReadAsStreamAsync(cancellationToken);
                     await using var decompressionStream =
                         new GZipStream(responseStream, CompressionMode.Decompress);
-                    using var reader = new StreamReader(decompressionStream, Encoding.UTF8);
-                    xml = await reader.ReadToEndAsync(cancellationToken);
+                    content = await ReadBoundedAsync(decompressionStream, cancellationToken);
                 }
                 else
                 {
-                    // 如果响应未被压缩，直接读取内容
-                    xml = await response.Content.ReadAsStringAsync(cancellationToken);
+                    content = await ReadBoundedAsync(responseStream, cancellationToken);
                 }
 
-                capabilities = Capabilities.LoadFromXml(xml);
+                capabilities = Capabilities.LoadFromXml(Encoding.UTF8.GetString(content));
             }
 
             if (capabilities == null)
@@ -189,21 +208,29 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
         int row,
         CancellationToken cancellationToken)
     {
-        var path = $"{_cacheFolder}/{matrix}_{row}_{col}.png";
+        ValidateCacheComponent(matrix, nameof(matrix));
+        var requestUrl = string.Format(url, matrix, row, col);
+        ValidateEndpoint(requestUrl);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(_cacheFolder))
+        {
+            throw new InvalidOperationException("Remote WMTS must be loaded before reading tiles.");
+        }
+        var path = Path.Combine(_cacheFolder, $"{matrix}_{row}_{col}.png");
         if (File.Exists(path))
         {
             var fileBytes = await File.ReadAllBytesAsync(path, cancellationToken);
             return new ImageData(fileBytes, ImageDataType.Image);
         }
 
-        var requestUrl = string.Format(url, matrix, row, col);
         using var response = await SendAsync(requestUrl, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             return null;
         }
 
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        var bytes = await ReadBoundedAsync(stream, cancellationToken);
         Directory.CreateDirectory(_cacheFolder);
         var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
@@ -230,6 +257,7 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
         string requestUrl,
         CancellationToken cancellationToken)
     {
+        ValidateEndpoint(requestUrl);
         using var request = new HttpRequestMessage(HttpMethod.Get, requestUrl);
         request.Headers.TryAddWithoutValidation("Accept", "*/*");
         request.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, deflate, br");
@@ -241,12 +269,58 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
                 "Remote WMTS requires an IHttpClientFactory before it can make HTTP requests.");
         }
 
-        var clientName = string.IsNullOrWhiteSpace(Name) ? "RemoteWmtsSource" : Name;
-        var httpClient = HttpClientFactory.CreateClient(clientName);
+        var httpClient = HttpClientFactory.CreateClient("ZServer.RemoteWmts");
         return await httpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
+    }
+
+    private void ValidateEndpoint(string requestUrl)
+    {
+        if (!Uri.TryCreate(requestUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            uri.AbsolutePath.Contains("%2f", StringComparison.OrdinalIgnoreCase) ||
+            uri.AbsolutePath.Contains("%5c", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Remote WMTS requires an absolute HTTP or HTTPS URL.", nameof(requestUrl));
+        }
+        if (AllowedEndpoints == null || !AllowedEndpoints.Any(endpoint =>
+                Uri.TryCreate(endpoint, UriKind.Absolute, out var allowed) &&
+                string.Equals(allowed.Scheme, uri.Scheme, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(allowed.IdnHost, uri.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+                allowed.Port == uri.Port &&
+                (allowed.AbsolutePath == "/" || uri.AbsolutePath.Equals(allowed.AbsolutePath, StringComparison.Ordinal) ||
+                 uri.AbsolutePath.StartsWith(allowed.AbsolutePath.TrimEnd('/') + "/", StringComparison.Ordinal))))
+            throw new InvalidOperationException("Remote WMTS endpoint is not allowed.");
+    }
+
+    // 同时限制压缩响应解压后的大小，避免远端无限流耗尽内存。
+    private static async Task<byte[]> ReadBoundedAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        const int maxBytes = 16 * 1024 * 1024;
+        using var output = new MemoryStream();
+        var buffer = new byte[81920];
+        int count;
+        while ((count = await stream.ReadAsync(buffer, cancellationToken)) != 0)
+        {
+            if (output.Length + count > maxBytes)
+            {
+                throw new InvalidDataException("Remote WMTS response exceeds the 16 MiB limit.");
+            }
+            await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
+        }
+        return output.ToArray();
+    }
+
+    private static void ValidateCacheComponent(string value, string parameterName)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value is "." or ".." ||
+            value.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '_' and not '-' and not '.'))
+        {
+            throw new ArgumentException("Invalid WMTS cache path component.", parameterName);
+        }
     }
 
     public void Dispose()

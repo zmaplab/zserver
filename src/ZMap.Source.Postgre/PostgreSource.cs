@@ -1,43 +1,76 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using Dapper;
 using FreeSql.Internal.Model;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using NetTopologySuite.Geometries;
-using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Npgsql;
 using ZMap.Infrastructure;
-using DataType = FreeSql.DataType;
 
 namespace ZMap.Source.Postgre;
 
-public sealed class PostgreSource(string connectionString) : SpatialDatabaseSource(connectionString)
+public sealed class PostgreSource(string connectionString) : SpatialDatabaseSource(connectionString), IValidatedSource
 {
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<PostgreSource>);
-    private static readonly MemoryCache BaseSqlCache = new(new MemoryCacheOptions { SizeLimit = 1024 });
-    private static readonly object BaseSqlLock = new();
-    private static readonly ResourceCache<string, NpgsqlDataSource> DataSourceCache = new(
+    private static readonly ResourceCache<(string ProfileId, string ConnectionString), NpgsqlDataSource> DataSourceCache = new(
         32,
         TimeSpan.FromMinutes(30),
-        StringComparer.Ordinal);
+        protectActiveResources: true);
 
     public string OverlapOperator { get; set; } = "&&";
 
-    private readonly Lazy<IFreeSql> _freeSql = new(() =>
-        new FreeSql.FreeSqlBuilder()
-            .UseConnectionString(DataType.PostgreSQL, connectionString)
-            .Build());
+    /// <summary>校验数据集标识和固定过滤器，拒绝无法安全迁移的旧 SQL。</summary>
+    /// <param name="requireDataset">是否要求已指定数据表。</param>
+    /// <exception cref="ArgumentException">标识符或固定过滤器不受支持。</exception>
+    public void ValidateDefinition(bool requireDataset)
+    {
+        if (requireDataset || !string.IsNullOrWhiteSpace(Table))
+        {
+            ValidateDefinitionIdentifier(Table, true, nameof(Table));
+        }
+        ValidateDefinitionIdentifier(Geometry, false, nameof(Geometry));
+        if (Properties != null && Properties.Count > 0)
+        {
+            ValidateDefinitionIdentifier(Id, false, nameof(Id));
+            foreach (var property in Properties) ValidateDefinitionIdentifier(property, false, nameof(Properties));
+        }
+        if (!string.IsNullOrWhiteSpace(Where))
+        {
+            try
+            {
+                CompileFixedFilter(Where, new Dictionary<string, object>());
+            }
+            catch (Exception exception) when (exception is ArgumentException or FormatException or OverflowException)
+            {
+                throw new ArgumentException("Unsupported fixed filter.", nameof(Where), exception);
+            }
+        }
+    }
+
+    private static void ValidateDefinitionIdentifier(string value, bool qualified, string field)
+    {
+        try
+        {
+            ValidateIdentifier(value, qualified);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new ArgumentException("Invalid database identifier.", field, exception);
+        }
+    }
 
     public override async IAsyncEnumerable<Feature> GetFeaturesAsync(
         Envelope bbox,
         string fitler,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(bbox);
         if (string.IsNullOrEmpty(Geometry))
         {
             throw new ArgumentException("未设置图形在数据库中的列名");
@@ -47,9 +80,12 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         // sql =
         //     $"SELECT CASE WHEN ST_HasArc({Geometry}) THEN {Geometry} ELSE ST_Simplify(ST_Force2D({Geometry}), 0.00001, true) END as geom{columnSql} from (SELECT {Geometry} as geom{columnSql} FROM {Table} WHERE {@where} {Geometry} && ST_MakeEnvelope({bbox.MinX}, {bbox.MinY},{bbox.MaxX},{bbox.MaxY}, {SRID})) t";
 
-        var baseSql = GetBaseSql();
-
-        var sql = !string.IsNullOrEmpty(fitler) ? CombineFilter(baseSql, fitler) : baseSql;
+        var parameters = new Dictionary<string, object>();
+        var sql = BuildBaseSql(parameters);
+        if (!string.IsNullOrWhiteSpace(fitler))
+        {
+            sql += " AND (" + CompileRequestFilter(JObject.Parse(fitler), parameters, 0) + ")";
+        }
 
         if (EnvironmentVariables.EnableSensitiveDataLogging)
         {
@@ -58,20 +94,40 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         }
 
         using var dataSourceLease = DataSourceCache.Acquire(
-            ConnectionString,
-            static connectionString =>
+            (ProfileId ?? "", ConnectionString),
+            static profile =>
             {
-                var builder = new NpgsqlDataSourceBuilder(connectionString);
+                var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
                 builder.UseNetTopologySuite();
                 return builder.Build();
             });
         await using var conn = await dataSourceLease.Resource.OpenConnectionAsync(cancellationToken);
-        await foreach (var x in conn.QueryUnbufferedAsync(
-                           sql,
-                           new { bbox.MinX, bbox.MaxX, bbox.MinY, bbox.MaxY, Srid },
-                           commandTimeout: 30).WithCancellation(cancellationToken))
+        await using var command = CreateReadCommand(conn, sql);
+        command.Parameters.AddWithValue("MinX", bbox.MinX);
+        command.Parameters.AddWithValue("MaxX", bbox.MaxX);
+        command.Parameters.AddWithValue("MinY", bbox.MinY);
+        command.Parameters.AddWithValue("MaxY", bbox.MaxY);
+        command.Parameters.AddWithValue("Srid", Srid);
+        foreach (var parameter in parameters)
         {
-            var f = new Feature(Geometry, x);
+            command.Parameters.AddWithValue(parameter.Key, parameter.Value);
+        }
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var attributes = new Dictionary<string, dynamic>(StringComparer.Ordinal);
+            for (var i = 0; i < reader.FieldCount; i++)
+            {
+                attributes[reader.GetName(i)] = await reader.IsDBNullAsync(i, cancellationToken)
+                    ? null
+                    : reader.GetValue(i);
+            }
+
+            var f = new Feature(Geometry, attributes);
+            if (f.Geometry == null)
+            {
+                continue;
+            }
             if (f.Geometry.SRID != -1)
             {
                 yield return f;
@@ -94,33 +150,49 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         }
     }
 
-    /// <summary>按数据源键获取基础查询 SQL；缺少键时直接构建。</summary>
-    /// <returns>根据当前配置构建或缓存的基础 SQL。</returns>
-    internal string GetBaseSql()
+    /// <summary>创建查询命令并保留连接配置中的命令超时。</summary>
+    /// <param name="connection">数据源提供的连接。</param>
+    /// <param name="sql">已参数化的查询。</param>
+    /// <returns>调用方负责释放的命令。</returns>
+    internal static NpgsqlCommand CreateReadCommand(NpgsqlConnection connection, string sql)
     {
-        if (string.IsNullOrWhiteSpace(Key))
-        {
-            return BuildBaseSql();
-        }
-
-        if (BaseSqlCache.TryGetValue(Key, out string cached))
-        {
-            return cached;
-        }
-
-        lock (BaseSqlLock)
-        {
-            return BaseSqlCache.GetOrCreate(Key, entry =>
-            {
-                entry.SetSize(1);
-                entry.SetAbsoluteExpiration(TimeSpan.FromMinutes(1));
-                return BuildBaseSql();
-            });
-        }
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(sql);
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return command;
     }
 
-    private string BuildBaseSql()
+    /// <summary>根据当前数据集配置生成基础查询 SQL。</summary>
+    /// <returns>当前数据集的基础 SQL。</returns>
+    internal string GetBaseSql()
     {
+        return BuildBaseSql(new Dictionary<string, object>());
+    }
+
+    /// <summary>编译请求过滤器并附加到基础 SQL。</summary>
+    /// <param name="baseSql">基础查询。</param>
+    /// <param name="filter">请求过滤器 JSON。</param>
+    /// <returns>包含参数占位符的查询。</returns>
+    internal string CombineFilter(string baseSql, string filter)
+    {
+        ArgumentNullException.ThrowIfNull(baseSql);
+        return baseSql + " AND (" + CompileRequestFilter(JObject.Parse(filter), new Dictionary<string, object>(), 0) + ")";
+    }
+
+    private string BuildBaseSql(Dictionary<string, object> parameters)
+    {
+        ValidateIdentifier(Table, true);
+        ValidateIdentifier(Geometry, false);
+        if (Properties != null && Properties.Count > 0)
+        {
+            ValidateIdentifier(Id, false);
+            foreach (var property in Properties)
+            {
+                ValidateIdentifier(property, false);
+            }
+        }
+
         var sqlBuilder = new StringBuilder();
         if (Properties == null || Properties.Count == 0)
         {
@@ -150,7 +222,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
                 sqlBuilder.Append(' ').Append(Id).Append(',');
             }
 
-            sqlBuilder.Append(' ').Append(Geometry).Append(" WHERE ");
+            sqlBuilder.Append(' ').Append(Geometry).Append(" FROM ").Append(Table).Append(" WHERE ");
         }
 
         if (!"ST_Intersects".Equals(OverlapOperator, StringComparison.OrdinalIgnoreCase))
@@ -165,19 +237,158 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
 
         if (!string.IsNullOrEmpty(Where))
         {
-            var sanitized = SanitizeWhereClause(Where);
-            sqlBuilder.Append(" AND ").Append(sanitized);
+            sqlBuilder.Append(" AND (").Append(CompileFixedFilter(Where, parameters)).Append(')');
         }
 
         return sqlBuilder.ToString();
     }
 
-    internal string CombineFilter(string baseSql, string filter)
+    private static void ValidateIdentifier(string value, bool qualified)
     {
-        var select = _freeSql.Value.Select<object>().WithSql(baseSql);
-        var filterInfo = JsonConvert.DeserializeObject<DynamicFilterInfo>(filter);
-        select = select.WhereDynamicFilter(filterInfo);
-        return select.ToSql();
+        var pattern = qualified ? @"^[a-zA-Z_][a-zA-Z0-9_$]*(\.[a-zA-Z_][a-zA-Z0-9_$]*)?$" : @"^[a-zA-Z_][a-zA-Z0-9_$]*$";
+        if (string.IsNullOrWhiteSpace(value) || !Regex.IsMatch(value, pattern, RegexOptions.CultureInvariant))
+        {
+            throw new ArgumentException("Invalid database identifier.");
+        }
+    }
+
+    private static string AddParameter(Dictionary<string, object> parameters, object value)
+    {
+        var name = "filter" + parameters.Count.ToString(CultureInfo.InvariantCulture);
+        parameters.Add(name, value);
+        return "@" + name;
+    }
+
+    // 固定过滤器只接受 AND 连接的简单比较；不支持的旧 SQL 必须显式迁移。
+    private static string CompileFixedFilter(string filter, Dictionary<string, object> parameters)
+    {
+        var pattern = @"\G\s*(?<field>[a-zA-Z_][a-zA-Z0-9_$]*)\s*(?<op><>|!=|<=|>=|=|<|>)\s*(?<value>'(?:''|[^'])*'|-?\d+(?:\.\d+)?|true|false)\s*(?<next>AND\b|$)";
+        var sql = new StringBuilder();
+        var position = 0;
+        while (position < filter.Length)
+        {
+            var match = Regex.Match(filter, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            if (position > 0)
+            {
+                match = Regex.Match(filter[position..], pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            }
+            if (!match.Success || match.Length == 0)
+            {
+                throw new ArgumentException("Unsupported fixed filter; use AND-connected comparisons.");
+            }
+            var raw = match.Groups["value"].Value;
+            object value = raw.StartsWith("'") ? raw[1..^1].Replace("''", "'")
+                : bool.TryParse(raw, out var boolean) ? boolean
+                : decimal.Parse(raw, CultureInfo.InvariantCulture);
+            if (sql.Length > 0) sql.Append(" AND ");
+            sql.Append(match.Groups["field"].Value).Append(' ').Append(match.Groups["op"].Value)
+                .Append(' ').Append(AddParameter(parameters, value));
+            position += match.Length;
+            if (match.Groups["next"].Value.Length == 0 && position != filter.Length)
+            {
+                throw new ArgumentException("Unsupported fixed filter.");
+            }
+            if (match.Groups["next"].Value.Length > 0 && position == filter.Length)
+            {
+                throw new ArgumentException("Incomplete fixed filter.");
+            }
+        }
+        return sql.ToString();
+    }
+
+    private static string CompileRequestFilter(JObject filter, Dictionary<string, object> parameters, int depth)
+    {
+        if (depth > 16 || parameters.Count >= 256)
+        {
+            throw new ArgumentException("Request filter is too complex.");
+        }
+        string ownCondition = null;
+        var field = filter.GetValue("field", StringComparison.OrdinalIgnoreCase)?.Value<string>();
+        if (!string.IsNullOrEmpty(field))
+        {
+            ValidateIdentifier(field, false);
+            var op = filter.GetValue("operator", StringComparison.OrdinalIgnoreCase)?.ToString();
+            if (int.TryParse(op, out var numericOperator) &&
+                Enum.IsDefined(typeof(DynamicFilterOperator), numericOperator))
+            {
+                op = ((DynamicFilterOperator)numericOperator).ToString();
+            }
+            var token = filter.GetValue("value", StringComparison.OrdinalIgnoreCase);
+            if (op?.Equals("Contains", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                if (token is not JValue { Type: JTokenType.String } text)
+                {
+                    throw new ArgumentException("Contains requires a string value.");
+                }
+                var escaped = text.Value<string>().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                ownCondition = field + " LIKE " + AddParameter(parameters, "%" + escaped + "%") + " ESCAPE E'\\\\'";
+            }
+            else if (op?.Equals("Any", StringComparison.OrdinalIgnoreCase) == true ||
+                     op?.Equals("NotAny", StringComparison.OrdinalIgnoreCase) == true ||
+                     op?.Equals("Range", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var values = token is JArray array ? array : token?.Type == JTokenType.String
+                    ? new JArray(token.Value<string>().Split(','))
+                    : throw new ArgumentException("Request filter requires an array or comma-separated values.");
+                if (values.Count == 0 || values.Count > 256 - parameters.Count ||
+                    (op.Equals("Range", StringComparison.OrdinalIgnoreCase) && values.Count != 2))
+                {
+                    throw new ArgumentException("Invalid request filter value count.");
+                }
+                var placeholders = new List<string>();
+                foreach (var value in values)
+                {
+                    if (value is not JValue scalar || scalar.Type is JTokenType.Null or JTokenType.Undefined)
+                    {
+                        throw new ArgumentException("Request filter requires scalar values.");
+                    }
+                    placeholders.Add(AddParameter(parameters, scalar.Value));
+                }
+                ownCondition = op.Equals("Range", StringComparison.OrdinalIgnoreCase)
+                    ? field + " >= " + placeholders[0] + " AND " + field + " < " + placeholders[1]
+                    : field + (op.Equals("NotAny", StringComparison.OrdinalIgnoreCase) ? " NOT IN (" : " IN (") +
+                      string.Join(", ", placeholders) + ")";
+            }
+            else
+            {
+                var sqlOperator = op?.ToLowerInvariant() switch
+                {
+                    "equal" or "equals" or "eq" => "=",
+                    "notequal" => "<>",
+                    "greaterthan" => ">",
+                    "greaterthanorequal" => ">=",
+                    "lessthan" => "<",
+                    "lessthanorequal" => "<=",
+                    _ => throw new ArgumentException("Unsupported request filter operator.")
+                };
+                if (token is not JValue scalar || scalar.Type is JTokenType.Null or JTokenType.Undefined)
+                {
+                    throw new ArgumentException("Request filter requires a scalar value.");
+                }
+                ownCondition = field + " " + sqlOperator + " " + AddParameter(parameters, scalar.Value);
+            }
+        }
+        var parts = new List<string>();
+        if (filter.GetValue("filters", StringComparison.OrdinalIgnoreCase) is JArray children)
+        {
+            foreach (var child in children)
+            {
+                if (child is not JObject childFilter) throw new ArgumentException("Invalid request filter.");
+                parts.Add("(" + CompileRequestFilter(childFilter, parameters, depth + 1) + ")");
+            }
+        }
+        var logic = filter.GetValue("logic", StringComparison.OrdinalIgnoreCase)?.ToString();
+        if (int.TryParse(logic, out var numericLogic) &&
+            Enum.IsDefined(typeof(DynamicFilterLogic), numericLogic))
+        {
+            logic = ((DynamicFilterLogic)numericLogic).ToString();
+        }
+        var join = string.IsNullOrEmpty(logic) || logic.Equals("and", StringComparison.OrdinalIgnoreCase) ? " AND "
+            : logic.Equals("or", StringComparison.OrdinalIgnoreCase) ? " OR "
+            : throw new ArgumentException("Unsupported request filter logic.");
+        if (parts.Count == 0) return ownCondition ?? throw new ArgumentException("Empty request filter.");
+        var childrenCondition = "(" + string.Join(join, parts) + ")";
+        return ownCondition == null ? childrenCondition : ownCondition + " AND " + childrenCondition;
     }
 
     public override Envelope Envelope => null;
@@ -194,7 +405,9 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         //     Properties= Properties.ToHashSet(),
         //     Srid= Srid,
         // };
-        return (ISource)MemberwiseClone();
+        var clone = (PostgreSource)MemberwiseClone();
+        clone.Properties = Properties == null ? null : new HashSet<string>(Properties);
+        return clone;
     }
 
     public override void Dispose()

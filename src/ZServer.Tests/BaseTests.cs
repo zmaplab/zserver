@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NetTopologySuite.Features;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.IO;
+using Newtonsoft.Json.Linq;
 using ZMap.DynamicCompiler;
 using ZMap.Infrastructure;
 using ZServer.Store;
@@ -37,7 +39,7 @@ public abstract class BaseTests
         var syncService = Service.GetRequiredService<RefreshConfigService>();
         var configurationProvider = Service.GetRequiredService<IJsonStoreProvider>();
 
-        syncService.RefreshAsync(configurationProvider, NullLogger.Instance).GetAwaiter().GetResult();
+        syncService.RefreshAsync(new TestFileConfigurationProvider(configurationProvider), NullLogger.Instance).GetAwaiter().GetResult();
     }
 
     // protected IRendererFactory GetRendererFactory()
@@ -108,5 +110,79 @@ public abstract class BaseTests
     protected T GetService<T>()
     {
         return Service.GetService<T>();
+    }
+
+    // 测试配置中的历史机器路径只在内存中映射到随测试发布的本地数据。
+    internal sealed class TestFileConfigurationProvider(IJsonStoreProvider inner) : IJsonStoreProvider
+    {
+        public void Check() => inner.Check();
+
+        public async Task<List<JObject>> GetConfigurationAsync()
+        {
+            var configurations = await inner.GetConfigurationAsync();
+            if (configurations == null) return null;
+            foreach (var configuration in configurations)
+            {
+                configuration["sourceSecurity"] = new JObject
+                {
+                    ["allowedFileRoots"] = new JArray(AppContext.BaseDirectory),
+                    ["allowedRemoteEndpoints"] = new JArray("http://127.0.0.1:1/")
+                };
+                if (configuration["connectionProfiles"] is JObject profiles)
+                {
+                    foreach (var profile in profiles.Properties())
+                    {
+                        if (profile.Value is not JObject definition) continue;
+                        definition["host"] = "127.0.0.1";
+                        definition["database"] = "fixture";
+                        definition["username"] = "fixture";
+                        definition.Remove("passwordSecretRef");
+                    }
+                }
+                if (configuration["sources"] is not JObject sources) continue;
+                foreach (var source in sources.Properties())
+                {
+                    if (source.Value is JObject database &&
+                        database.Value<string>("provider")?.Contains("PostgreSource", StringComparison.Ordinal) == true &&
+                        database["connectionString"] != null)
+                    {
+                        database["connectionString"] = "Host=127.0.0.1;Database=fixture;Username=fixture;Timeout=1";
+                    }
+                    if (source.Value is JObject remote &&
+                        remote.Value<string>("provider")?.Contains("RemoteWmtsSource", StringComparison.Ordinal) == true)
+                    {
+                        remote["url"] = "http://127.0.0.1:1/{0}/{1}/{2}";
+                    }
+                    if (source.Value is not JObject definition || definition["file"]?.Type != JTokenType.String)
+                        continue;
+                    var extension = Path.GetExtension(definition.Value<string>("file"));
+                    if (extension.Equals(".shp", StringComparison.OrdinalIgnoreCase))
+                    {
+                        definition["file"] = Path.Combine(AppContext.BaseDirectory, "shapes", "osmbuildings.shp");
+                    }
+                    else if (extension.Equals(".tif", StringComparison.OrdinalIgnoreCase) ||
+                             extension.Equals(".tiff", StringComparison.OrdinalIgnoreCase))
+                    {
+                        definition["file"] = Path.Combine(AppContext.BaseDirectory, "fixtures", "tiny-cog.tif");
+                        definition["provider"] = "ZMap.Source.CloudOptimizedGeoTIFF.COGGeoTiffSource, ZMap.Source.CloudOptimizedGeoTIFF";
+                    }
+                }
+                if (configuration["layers"] is JObject layers)
+                {
+                    foreach (var layer in layers.Properties())
+                    {
+                        if (layer.Value is not JObject definition) continue;
+                        var sourceName = definition.Value<string>("source");
+                        if (sourceName != null &&
+                            sources[sourceName]?["provider"]?.Value<string>()?.Contains("ShapeFileSource", StringComparison.Ordinal) == true)
+                        {
+                            foreach (var key in new[] { "sourceTable", "sourceGeometry", "sourceId", "sourceWhere" })
+                                definition.Remove(key);
+                        }
+                    }
+                }
+            }
+            return configurations;
+        }
     }
 }

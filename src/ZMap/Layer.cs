@@ -169,6 +169,8 @@ public partial class Layer : IVisibleLimit
 
     public Task LoadAsync()
     {
+        if (Source is IRemoteHttpSource remoteHttpSource)
+            remoteHttpSource.HttpClientFactory = HttpClientFactory;
         return Source.LoadAsync();
     }
 

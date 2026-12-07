@@ -17,8 +17,10 @@ namespace ZMap.Source.CloudOptimizedGeoTIFF;
 /// rio cogeo create 北仑区.tif 北仑区_webmerc_cog.tif --blocksize 256
 /// 
 /// </summary>
-public class COGGeoTiffSource : ITiledSource
+public class COGGeoTiffSource : ITiledSource, IFilePolicySource
 {
+    /// <summary>读取影像时使用的目录策略。</summary>
+    public SourceFilePolicy FilePolicy { get; set; }
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<COGGeoTiffSource>);
 
     // private static readonly object StreamLocker = new();
@@ -49,6 +51,7 @@ public class COGGeoTiffSource : ITiledSource
 
     public Task LoadAsync()
     {
+        FilePolicy?.Validate(_file);
         if (GridSet != null)
         {
             return Task.CompletedTask;
@@ -108,6 +111,7 @@ public class COGGeoTiffSource : ITiledSource
 
     public async Task<ImageData> GetImageAsync(string matrix, int col, int row)
     {
+        FilePolicy?.Validate(_file);
         var stopwatch = Stopwatch.StartNew();
         stopwatch.Start();
 

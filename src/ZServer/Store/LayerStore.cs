@@ -362,15 +362,13 @@ public class LayerStore(
         var sourceName = section["source"]?.ToObject<string>();
         if (string.IsNullOrEmpty(sourceName))
         {
-            Logger.Value.LogError("图层 {ResourceGroup}:{Name} 未配置数据源", resourceGroup, name);
-            return null;
+            throw new ArgumentException($"layers.{name}.source: source is required.");
         }
 
         var source = await sourceStore.FindAsync(sourceName);
         if (source == null)
         {
-            Logger.Value.LogError("图层 {ResourceGroup}:{Name} 的数据源 {SourceName} 不存在", resourceGroup, name, sourceName);
-            return null;
+            throw new ArgumentException($"layers.{name}.source: referenced source does not exist.");
         }
 
         source.Key = name;
@@ -388,20 +386,62 @@ public class LayerStore(
             }
 
             var propertyName = child.Name.Replace("source", string.Empty);
+            if (propertyName.Equals("ProfileId", StringComparison.OrdinalIgnoreCase) ||
+                propertyName.Equals("FilePolicy", StringComparison.OrdinalIgnoreCase) ||
+                propertyName.Equals("AllowedEndpoints", StringComparison.OrdinalIgnoreCase) ||
+                propertyName.Equals("HttpClientFactory", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"layers.{name}.{child.Name}: physical resource policy cannot be overridden by a layer.");
             var property = properties
                 .FirstOrDefault(x => x.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase));
             if (property == null)
             {
-                continue;
+                throw new ArgumentException($"layers.{name}.{child.Name}: unsupported source override; migrate this field manually.");
             }
 
-            var value = child.ToObject(property.PropertyType);
+            var value = child.Value.ToObject(property.PropertyType);
             if (value != null)
             {
                 property.SetValue(source, value);
             }
         }
 
+        if (section.TryGetValue("definitionFilter", StringComparison.OrdinalIgnoreCase, out var definitionFilter))
+        {
+            if (source is not SpatialDatabaseSource database || source is not IValidatedSource validator ||
+                definitionFilter.Type != JTokenType.String || string.IsNullOrWhiteSpace(definitionFilter.Value<string>()))
+                throw new ArgumentException($"layers.{name}.definitionFilter: this source requires a supported fixed filter string.");
+
+            var existingFilter = database.Where;
+            database.Where = definitionFilter.Value<string>();
+            try
+            {
+                validator.ValidateDefinition(true);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new ArgumentException($"layers.{name}.definitionFilter: invalid or unsupported fixed filter.", exception);
+            }
+            database.Where = string.IsNullOrWhiteSpace(existingFilter)
+                ? database.Where
+                : existingFilter + " AND " + database.Where;
+        }
+
+        if (source is IValidatedSource validated)
+        {
+            try
+            {
+                validated.ValidateDefinition(true);
+            }
+            catch (ArgumentException exception)
+            {
+                var overrideName = "source" + exception.ParamName;
+                var field = section.Properties().FirstOrDefault(p =>
+                    p.Name.Equals(overrideName, StringComparison.OrdinalIgnoreCase))?.Name;
+                var location = field == null ? $"sources.{sourceName}.{exception.ParamName?.ToLowerInvariant()}" :
+                    $"layers.{name}.{field}";
+                throw new ArgumentException($"{location}: invalid or unsupported dataset definition.", exception);
+            }
+        }
         return source;
     }
 }
