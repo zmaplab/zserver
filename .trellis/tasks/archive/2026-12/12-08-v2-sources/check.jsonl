@@ -1,0 +1,2 @@
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Check SQL safety and bounded connection ownership"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Provider tests and cancellation coverage"}
