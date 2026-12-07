@@ -6,6 +6,7 @@ namespace ZMap.Style;
 public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
 {
     private readonly Stack<dynamic> _stack = new();
+    private object _ruleScope;
 
     public List<StyleGroup> StyleGroups { get; } = new();
 
@@ -21,7 +22,9 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
 
     public object Visit(StyledLayerDescriptor sld, object data)
     {
-        foreach (var styledLayer in sld.Layers)
+        if (sld.Layers is { Count: > 1 } || sld.UseSldLibraries is { Count: > 0 })
+            throw new NotSupportedException("Multiple SLD layers and external SLD libraries are not supported.");
+        foreach (var styledLayer in sld.Layers ?? [])
         {
             switch (styledLayer)
             {
@@ -31,6 +34,8 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
                 case UserLayer userLayer:
                     userLayer.Accept(this, data);
                     break;
+                default:
+                    throw new NotSupportedException("Unsupported SLD layer.");
             }
         }
 
@@ -45,13 +50,14 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
 
     public object Visit(NamedStyle style, object data)
     {
-        style.Accept(this, data);
-        return null;
+        throw new NotSupportedException("SLD NamedStyle references are not supported.");
     }
 
     public object Visit(UserStyle style, object data)
     {
-        foreach (var featureTypeStyle in style.FeatureTypeStyles)
+        if (style.OnlineResources is { Count: > 0 } || style.CoverageStyles is { Count: > 0 })
+            throw new NotSupportedException("External and coverage SLD styles are not supported.");
+        foreach (var featureTypeStyle in style.FeatureTypeStyles ?? [])
         {
             featureTypeStyle.Accept(this, data);
         }
@@ -61,14 +67,11 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
 
     public object Visit(NamedLayer namedLayer, object data)
     {
-        foreach (var style in namedLayer.Styles)
+        if (namedLayer.Styles is { Count: > 1 } || namedLayer.FeatureConstraints is { Count: > 0 })
+            throw new NotSupportedException("Multiple SLD styles and feature constraints are not supported.");
+        foreach (var style in namedLayer.Styles ?? [])
         {
             style.Accept(this, data);
-        }
-
-        foreach (var ftc in namedLayer.FeatureConstraints)
-        {
-            ftc.Accept(this, data);
         }
 
         return null;
@@ -76,27 +79,22 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
 
     public object Visit(UserLayer userLayer, object data)
     {
-        foreach (var style in userLayer.Styles)
-        {
-            style.Accept(this, data);
-        }
-
-        foreach (var ftc in userLayer.FeatureConstraints)
-        {
-            ftc.Accept(this, data);
-        }
-
-        return null;
+        throw new NotSupportedException("SLD UserLayer data sources and constraints are not supported.");
     }
 
     public object Visit(FeatureTypeConstraint featureTypeConstraint, object data)
     {
-        return null;
+        throw new NotSupportedException("SLD feature type constraints are not supported.");
     }
 
     public object Visit(FeatureTypeStyle featureTypeStyle, object data)
     {
-        foreach (var rule in featureTypeStyle.Rules)
+        if (!string.IsNullOrWhiteSpace(featureTypeStyle.FeatureTypeName) ||
+            featureTypeStyle.SemanticTypeIdentifiers is { Count: > 0 } ||
+            featureTypeStyle.OnlineResources is { Count: > 0 } || featureTypeStyle.VendorOptions is { Count: > 0 })
+            throw new NotSupportedException("SLD feature type restrictions and external options are not supported.");
+        _ruleScope = new object();
+        foreach (var rule in featureTypeStyle.Rules ?? [])
         {
             rule.Accept(this, data);
         }
@@ -106,6 +104,8 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
 
     public object Visit(Rule rule, object data)
     {
+        if (rule.ElseFilter && rule.FilterType != null)
+            throw new InvalidOperationException($"SLD rule '{rule.Name}' cannot have both Filter and ElseFilter.");
         var styleGroup = new StyleGroup
         {
             MinZoom = rule.MinScaleDenominator,
@@ -113,7 +113,8 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
             ZoomUnit = ZoomUnits.Scale,
             Name = rule.Name,
             Description = rule.Description?.Title,
-            Filter = CSharpExpressionV2.Create<bool?>("default")
+            IsElseRule = rule.ElseFilter,
+            RuleScope = _ruleScope
         };
 
         if (rule.FilterType != null)
@@ -121,32 +122,29 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
             rule.FilterType.Accept(this, data);
             if (_stack.Pop() is CSharpExpressionV2 filterExpression)
             {
-                if (!rule.ElseFilter)
-                {
-                    styleGroup.Filter = filterExpression.Clone() as CSharpExpressionV2<bool?>;
-                }
-                else
-                {
-                    styleGroup.Filter = CSharpExpressionV2.Create<bool?>(
-                        $"!{filterExpression.FuncName}(feature)");
-                }
+                styleGroup.Filter = filterExpression as CSharpExpressionV2<bool?>
+                    ?? throw new NotSupportedException($"Unsupported filter in SLD rule '{rule.Name}'.");
             }
+            else
+                throw new NotSupportedException($"Unsupported filter in SLD rule '{rule.Name}'.");
         }
 
-        foreach (var symbolizer in rule.Symbolizers)
+        var stackCount = _stack.Count;
+        foreach (var symbolizer in rule.Symbolizers ?? [])
         {
             symbolizer.Accept(this, data);
-        }
-
-        foreach (var el in _stack)
-        {
-            if (el is Style style)
+            if (_stack.Count <= stackCount)
+                throw new NotSupportedException($"Unsupported symbolizer in SLD rule '{rule.Name}'.");
+            var generated = new List<Style>();
+            while (_stack.Count > stackCount)
             {
-                styleGroup.Styles.Add(style);
+                if (_stack.Pop() is not Style generatedStyle)
+                    throw new NotSupportedException($"Unsupported symbolizer in SLD rule '{rule.Name}'.");
+                generated.Add(generatedStyle);
             }
+            generated.Reverse();
+            styleGroup.Styles.AddRange(generated);
         }
-
-        styleGroup.Styles.Reverse();
 
         StyleGroups.Add(styleGroup);
         return null;

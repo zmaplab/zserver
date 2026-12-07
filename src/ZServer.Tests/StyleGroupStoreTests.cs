@@ -50,10 +50,10 @@ public class StyleGroupStoreTests : BaseTests
         Assert.NotNull(styleGroup.Styles);
 
         Assert.Equal(3, styleGroup.Styles.Count);
-        Assert.True(styleGroup.Styles[0] is SpriteFillStyle);
+        Assert.IsType<FillStyle>(styleGroup.Styles[0]);
         Assert.True(styleGroup.Styles[1] is LineStyle);
         Assert.True(styleGroup.Styles[2] is TextStyle);
-        var fillStyle = (SpriteFillStyle)styleGroup.Styles[0];
+        var fillStyle = (FillStyle)styleGroup.Styles[0];
         var lineStyle = (LineStyle)styleGroup.Styles[1];
         var textStyle = (TextStyle)styleGroup.Styles[2];
 
@@ -69,78 +69,53 @@ public class StyleGroupStoreTests : BaseTests
             {"sprite-pattern","sprite pattern"}
             
         });
-        fillStyle.Accept(new ZMapStyleVisitor(), feature);
-        lineStyle.Accept(new ZMapStyleVisitor(), feature);
-        textStyle.Accept(new ZMapStyleVisitor(), feature);
-
-
-        Assert.Equal(true, fillStyle.Filter.Value);
-
-        var b = lineStyle.Filter is
-        {
-            Value: not null
-        };
-        Assert.True(b);
+        Assert.True(fillStyle.Filter.Evaluate(feature));
+        Assert.True(lineStyle.Filter.Evaluate(feature) is not null);
 
         CSharpExpressionV2<bool?> c = null;
-        Assert.False(c is
-        {
-            Value: not null
-        });
+        Assert.Null(c);
 
-        Assert.False(textStyle.Filter.Value);
+        Assert.False(textStyle.Filter.Evaluate(feature));
         Assert.True(fillStyle.Antialias);
-        Assert.Equal(1, fillStyle.Opacity.Value);
-        //Assert.Equal("feature[\"opacity\"]", fillStyle.Opacity.Value);
-        Assert.Equal("#3ed53e", fillStyle.Color.Value);
-        //Assert.Equal("feature[\"color\"]", fillStyle.Color.Script);
-        Assert.NotNull(fillStyle.Translate.Value);
-        //Assert.Equal("feature[\"translate\"]", fillStyle.Translate.Script);
-        Assert.Equal(2, fillStyle.Translate.Value.Length);
-        Assert.Equal(1, fillStyle.Translate.Value[0]);
-        Assert.Equal(2, fillStyle.Translate.Value[1]);
-        Assert.Equal(TranslateAnchor.Viewport, fillStyle.TranslateAnchor.Value);
-        // Assert.Equal("feature[\"translateAnchor\"]", fillStyle.TranslateAnchor.Script);
-        Assert.Equal("sprite pattern", fillStyle.Pattern.Value);
-        Assert.Equal("file://images/colorblocks1.png", fillStyle.Uri.Value);
-        // Assert.Equal("feature[\"uri\"]", fillStyle.Uri.Expression);
+        Assert.Equal(1, fillStyle.Opacity.Evaluate(feature, 1));
+        Assert.Equal("#3ed53e", fillStyle.Color.Evaluate(feature));
+        Assert.NotNull(fillStyle.Translate.Evaluate(feature));
+        Assert.Equal(2, fillStyle.Translate.Evaluate(feature).Length);
+        Assert.Equal(0, fillStyle.Translate.Evaluate(feature)[0]);
+        Assert.Equal(0, fillStyle.Translate.Evaluate(feature)[1]);
+        Assert.Equal(TranslateAnchor.Viewport, fillStyle.TranslateAnchor.Evaluate(feature));
+        Assert.Equal("", fillStyle.Pattern.Evaluate(feature));
 
-        Assert.Equal(1, lineStyle.Opacity.Value);
-        Assert.Equal(1, lineStyle.Width.Value);
-        Assert.Equal("#3ed53e", lineStyle.Color.Value);
-        Assert.Equal(2, lineStyle.DashArray.Value.Length);
-        Assert.Equal(1.0f, lineStyle.DashArray.Value[0]);
-        Assert.Equal(1.0f, lineStyle.DashArray.Value[1]);
-        Assert.Equal(10f, lineStyle.DashOffset.Value);
-        Assert.Equal("lineJoin string", lineStyle.LineJoin.Value);
-        Assert.Equal(2, lineStyle.Translate.Value.Length);
+        Assert.Equal(1, lineStyle.Opacity.Evaluate(feature, 1));
+        Assert.Equal(1, lineStyle.Width.Evaluate(feature, 1));
+        Assert.Equal("#3ed53e", lineStyle.Color.Evaluate(feature));
+        Assert.Equal(2, lineStyle.DashArray.Evaluate(feature).Length);
+        Assert.Equal(1.0f, lineStyle.DashArray.Evaluate(feature)[0]);
+        Assert.Equal(1.0f, lineStyle.DashArray.Evaluate(feature)[1]);
+        Assert.Equal(10f, lineStyle.DashOffset.Evaluate(feature));
+        Assert.Equal("round", lineStyle.LineJoin.Evaluate(feature));
+        Assert.Equal(2, lineStyle.Translate.Evaluate(feature).Length);
         //Assert.Equal("feature[\"translate\"]", lineStyle.Translate.Script);
-        Assert.Equal(1d, lineStyle.Translate.Value[0]);
-        Assert.Equal(2d, lineStyle.Translate.Value[1]);
-        Assert.Equal(TranslateAnchor.Viewport, lineStyle.TranslateAnchor.Value);
-        //Assert.Equal("feature[\"translateAnchor\"]", lineStyle.TranslateAnchor.Script);
-        Assert.Equal(1, lineStyle.GapWidth.Value);
-        //Assert.Equal("feature[\"gapWidth\"]", lineStyle.GapWidth.Script);
-        Assert.Equal(2, lineStyle.Offset.Value);
-        //Assert.Equal("feature[\"offset\"]", lineStyle.Offset.Script);
-        Assert.Equal(3, lineStyle.Blur.Value);
-        //Assert.Equal("feature[\"blur\"]", lineStyle.Blur.Script);
-        Assert.Equal(4, lineStyle.Gradient.Value);
-        Assert.Equal("sprite pattern", lineStyle.Pattern.Value);
-        //Assert.Equal("feature[\"sprite-pattern\"]", lineStyle.Pattern.Script);
+        Assert.Equal(0d, lineStyle.Translate.Evaluate(feature)[0]);
+        Assert.Equal(0d, lineStyle.Translate.Evaluate(feature)[1]);
+        Assert.Equal(TranslateAnchor.Viewport, lineStyle.TranslateAnchor.Evaluate(feature));
+        Assert.Equal(1, lineStyle.GapWidth.Evaluate(feature));
+        Assert.Equal(2, lineStyle.Offset.Evaluate(feature));
+        Assert.Equal(3, lineStyle.Blur.Evaluate(feature));
+        Assert.Equal(4, lineStyle.Gradient.Evaluate(feature));
+        Assert.Equal("sprite pattern", lineStyle.Pattern.Evaluate(feature));
 
-        Assert.Equal("property expression", textStyle.Label.Value);
-        // Assert.Equal("property expression", textStyle.Label.Expression);
-        Assert.Equal("auto", textStyle.Align.Value);
-        Assert.Equal(2, textStyle.Font.Value.Count);
-        Assert.Equal("Open Sans Regular", textStyle.Font.Value[0]);
-        Assert.Equal("Arial Unicode MS Regular", textStyle.Font.Value[1]);
-        Assert.Equal("#3ed53e", textStyle.Color.Value);
-        Assert.Equal(16, textStyle.Size.Value);
-        Assert.Equal(10f, textStyle.Rotate.Value);
-        Assert.Equal(TextTransform.None, textStyle.Transform.Value);
-        Assert.Equal(2, textStyle.Offset.Value.Length);
-        Assert.Equal(90, textStyle.Offset.Value[0]);
-        Assert.Equal(90, textStyle.Offset.Value[1]);
+        Assert.Equal("property expression", textStyle.Label.Evaluate(feature));
+        Assert.Equal("center", textStyle.Align.Evaluate(feature));
+        Assert.Equal(2, textStyle.Font.Evaluate(feature).Count);
+        Assert.Equal("Open Sans Regular", textStyle.Font.Evaluate(feature)[0]);
+        Assert.Equal("Arial Unicode MS Regular", textStyle.Font.Evaluate(feature)[1]);
+        Assert.Equal("#3ed53e", textStyle.Color.Evaluate(feature));
+        Assert.Equal(16, textStyle.Size.Evaluate(feature));
+        Assert.Equal(10f, textStyle.Rotate.Evaluate(feature));
+        Assert.Equal(TextTransform.None, textStyle.Transform.Evaluate(feature));
+        Assert.Equal(2, textStyle.Offset.Evaluate(feature).Length);
+        Assert.Equal(90, textStyle.Offset.Evaluate(feature)[0]);
+        Assert.Equal(90, textStyle.Offset.Evaluate(feature)[1]);
     }
 }

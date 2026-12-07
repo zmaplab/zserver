@@ -10,12 +10,29 @@ namespace ZMap.Renderer.SkiaSharp;
 
 public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCanvas>
 {
-    protected override SKPaint CreatePaint()
+    protected override SKPaint CreatePaint(ExpressionContext context)
     {
-        return new SKPaint();
+        var expressionContext = context ?? new ExpressionContext();
+        if ((style.HueRotate?.Evaluate(expressionContext) ?? 0) != 0 ||
+            (style.BrightnessMin?.Evaluate(expressionContext) ?? 0) != 0 ||
+            (style.BrightnessMax?.Evaluate(expressionContext) ?? 1) != 1 ||
+            (style.Saturation?.Evaluate(expressionContext) ?? 0) != 0 ||
+            (style.Contrast?.Evaluate(expressionContext) ?? 0) != 0)
+            throw new NotSupportedException("Raster color adjustments are not supported.");
+        var opacity = style.Opacity?.Evaluate(expressionContext, 1) ?? 1;
+        if (!float.IsFinite(opacity) || opacity < 0 || opacity > 1)
+            throw new ArgumentOutOfRangeException(nameof(opacity), "Raster opacity must be between 0 and 1.");
+        return new SKPaint { Color = SKColors.White.WithAlpha((byte)Math.Round(opacity * 255)) };
     }
 
     public void Render(SKCanvas graphics, Envelope geometry, Envelope extent, int width, int height, ImageData image)
+    {
+        Render(graphics, geometry, extent, width, height, image, new ExpressionContext());
+    }
+
+    /// <inheritdoc />
+    public void Render(SKCanvas graphics, Envelope geometry, Envelope extent, int width, int height, ImageData image,
+        ExpressionContext context)
     {
         // var origin = YBaseToggle
         //     ? [Extent.MinX, Extent.MinY]
@@ -34,7 +51,7 @@ public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCan
         max = new SKPoint((float)Math.Round(max.X), (float)Math.Round(max.Y));
 
         var destRect = SKRect.Create((int)min.X, (int)min.Y, (int)(max.X - min.X), (int)(max.Y - min.Y));
-        using var paint = CreatePaint();
+        using var paint = CreatePaint(context);
 
         switch (image.Type)
         {
@@ -63,9 +80,6 @@ public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCan
                 {
                     handle.Free();
                 }
-
-                //恢复画布之前的状态
-                graphics.Restore();
 
                 break;
             }

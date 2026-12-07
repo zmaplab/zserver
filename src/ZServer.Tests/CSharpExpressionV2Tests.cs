@@ -21,18 +21,18 @@ public class CSharpExpressionV2Tests
     private CSharpExpressionV2<T> Test<T>(string script, T expected, (string Key, dynamic Value) kv = default)
     {
         var exp = CSharpExpressionV2.Create<T>(script);
-        exp.Accept(new Feature(Geom,
-            kv == default ? null : new Dictionary<string, dynamic> { { kv.Key, kv.Value } }));
-        Assert.Equal(expected, exp.Value);
+        var feature = new Feature(Geom,
+            kv == default ? null : new Dictionary<string, dynamic> { { kv.Key, kv.Value } });
+        Assert.Equal(expected, exp.Evaluate(feature));
         return exp;
     }
 
     private void Test<T>(string script, T expected, (string Key, dynamic Value) kv, T defaultValue)
     {
         var exp = CSharpExpressionV2.Create<T>(script);
-        exp.Accept(new Feature(Geom,
-            kv == default ? null : new Dictionary<string, dynamic> { { kv.Key, kv.Value } }), defaultValue);
-        Assert.Equal(expected, exp.Value);
+        var feature = new Feature(Geom,
+            kv == default ? null : new Dictionary<string, dynamic> { { kv.Key, kv.Value } });
+        Assert.Equal(expected, exp.Evaluate(feature, defaultValue));
     }
 
     [Fact]
@@ -64,37 +64,28 @@ public class CSharpExpressionV2Tests
     }
 
     /// <summary>
-    /// 验证清理后值类型表达式恢复为默认值。
+    /// 验证表达式求值不会把结果写回表达式对象。
     /// </summary>
     [Fact]
-    public void CleanClearsEvaluatedValue()
+    public void EvaluateDoesNotStoreValue()
     {
         var expression = new CSharpExpressionV2<int>(_ => 42);
 
-        expression.Accept(new Feature(Geom, null));
-
-        Assert.Equal(42, expression.Value);
-
-        expression.Clean();
-
-        Assert.Equal(0, expression.Value);
+        var feature = new Feature(Geom, null);
+        Assert.Equal(42, expression.Evaluate(feature));
+        Assert.Equal(42, expression.Evaluate(feature, 7));
     }
 
     /// <summary>
-    /// 验证清理后引用类型表达式不再保留本次求值结果。
+    /// 验证引用类型表达式的结果只由调用方持有。
     /// </summary>
     [Fact]
-    public void CleanClearsReferenceValue()
+    public void EvaluateReturnsReferenceValueWithoutStoringIt()
     {
         var expression = new CSharpExpressionV2<float[]>(_ => [1, 2]);
 
-        expression.Accept(new Feature(Geom, null));
-
-        Assert.NotNull(expression.Value);
-
-        expression.Clean();
-
-        Assert.Null(expression.Value);
+        var result = expression.Evaluate(new Feature(Geom, null));
+        Assert.Equal(new[] { 1f, 2f }, result);
     }
 
     [Fact]

@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
+using SkiaSharp;
 using ZMap;
+using ZMap.Extensions;
 using ZMap.Infrastructure;
 using ZMap.Style;
 using ZServer.Extensions;
@@ -26,13 +29,15 @@ public class StyleGroupStore : IStyleGroupStore
             {
                 continue;
             }
+            if (sections is not JObject)
+                throw new ArgumentException("styleGroups must be an object.");
 
             foreach (var section in sections.Children<JProperty>())
             {
                 var obj = section.Value as JObject;
                 if (obj == null)
                 {
-                    continue;
+                    throw new ArgumentException($"StyleGroup {section.Name} must be an object.");
                 }
 
                 try
@@ -42,8 +47,10 @@ public class StyleGroupStore : IStyleGroupStore
                     var maxZoomToken = obj["maxZoom"];
                     var zoomUnitValue = obj["zoomUnit"]?.ToString();
                     var filter = obj.GetFilterExpressionV2();
-                    var zoomUnit = Enum.TryParse(zoomUnitValue, out ZoomUnits v) ? v : ZoomUnits.Scale;
-                    var stylesToken = obj.SelectToken("styles") as JArray;
+                    var zoomUnit = ParseZoomUnit(zoomUnitValue);
+                    if (obj["styles"] is { Type: not JTokenType.Null } and not JArray)
+                        throw new ArgumentException("styles must be an array.");
+                    var stylesToken = obj["styles"] as JArray;
                     var styleGroup = new StyleGroup
                     {
                         Name = section.Name,
@@ -55,11 +62,13 @@ public class StyleGroupStore : IStyleGroupStore
                         Styles = GetStyles(stylesToken)
                     };
 
-                    dict.TryAdd(section.Name, styleGroup);
+                    if (!dict.TryAdd(section.Name, styleGroup))
+                        throw new ArgumentException($"Duplicate style group '{section.Name}'.");
                 }
                 catch (Exception e)
                 {
                     _logger.LogError(e, "StyleGroup {StyleGroup} 配置不正确", section.Name);
+                    throw new InvalidOperationException($"StyleGroup '{section.Name}' 配置不正确。", e);
                 }
             }
         }
@@ -94,10 +103,12 @@ public class StyleGroupStore : IStyleGroupStore
         {
             if (token is not JObject styleSection)
             {
-                continue;
+                throw new ArgumentException("Style must be an object.");
             }
 
             var style = styleSection["type"]?.ToObject<string>();
+            ValidateStyleProperties(styleSection, style);
+            ValidateConstantProperties(styleSection, style);
             var result = style switch
             {
                 "fill" => GetFillStyle(styleSection),
@@ -112,7 +123,7 @@ public class StyleGroupStore : IStyleGroupStore
 
             if (result == null)
             {
-                continue;
+                throw new ArgumentException($"Unsupported style type '{style}'.");
             }
 
             var minZoomToken = styleSection["minZoom"];
@@ -122,11 +133,161 @@ public class StyleGroupStore : IStyleGroupStore
             result.Filter = styleSection.GetFilterExpressionV2();
             result.MinZoom = minZoomToken?.Value<float>() ?? 0;
             result.MaxZoom = maxZoomToken?.Value<float>() ?? 0;
-            result.ZoomUnit = Enum.TryParse(zoomUnitValue, out ZoomUnits zoomUnit) ? zoomUnit : ZoomUnits.Scale;
+            result.ZoomUnit = ParseZoomUnit(zoomUnitValue);
             styles.Add(result);
         }
 
         return styles;
+    }
+
+    private static ZoomUnits ParseZoomUnit(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return ZoomUnits.Scale;
+        if (!Enum.TryParse<ZoomUnits>(value, true, out var unit) || !Enum.IsDefined(unit))
+            throw new ArgumentException($"Unsupported zoom unit '{value}'.");
+        return unit;
+    }
+
+    // 动态表达式依赖请求上下文；这里只验证发布时已知的常量。
+    internal static void ValidateConstantProperties(JObject section, string type)
+    {
+        if (type is "spriteFill" or "spriteLine")
+            throw new NotSupportedException("Sprite styles are not supported.");
+        var pattern = section["pattern"]?.Value<string>();
+        if (type is "fill" or "line" && !string.IsNullOrWhiteSpace(pattern) &&
+            !StyleValueFactory.IsTemplate(pattern))
+            throw new NotSupportedException($"Pattern for style type '{type}' is not supported.");
+        if (type == "fill" && section["uri"] is { Type: not JTokenType.Null } uriToken &&
+            !string.IsNullOrWhiteSpace(uriToken.Value<string>()) && string.IsNullOrWhiteSpace(pattern))
+            throw new NotSupportedException("A fill URI requires a supported sprite pattern.");
+        foreach (var name in new[] { "color", "backgroundColor", "radiusColor" })
+        {
+            var text = section[name]?.Value<string>();
+            if (section[name] != null && section[name].Type != JTokenType.Null &&
+                !StyleValueFactory.IsTemplate(text) && !SKColor.TryParse(text, out _))
+                throw new ArgumentException($"Invalid {name} '{text}'.");
+        }
+        foreach (var name in new[] { "opacity", "backgroundOpacity", "radiusOpacity" })
+        {
+            var token = section[name];
+            if (token == null || token.Type == JTokenType.Null ||
+                token.Type == JTokenType.String && StyleValueFactory.IsTemplate(token.Value<string>()))
+                continue;
+            var value = token.Value<float>();
+            if (!float.IsFinite(value) || value < 0 || value > 1)
+                throw new ArgumentOutOfRangeException(name, "Opacity must be between 0 and 1.");
+        }
+        var dimensionName = type == "line" ? "width" : type is "text" or "symbol" ? "size" : null;
+        var dimension = dimensionName == null ? null : section[dimensionName];
+        if (dimension != null && dimension.Type != JTokenType.Null &&
+            !(dimension.Type == JTokenType.String && StyleValueFactory.IsTemplate(dimension.Value<string>())))
+        {
+            var value = dimension.Value<double>();
+            if (!double.IsFinite(value) || (dimensionName == "width" ? value < 0 : value <= 0))
+                throw new ArgumentOutOfRangeException(dimensionName,
+                    dimensionName == "width" ? "Line width must be non-negative." : "Style size must be positive.");
+        }
+        if (type is "line" or "spriteLine")
+        {
+            foreach (var (name, isCap) in new[] { ("lineCap", true), ("lineJoin", false) })
+            {
+                var text = section[name]?.Value<string>();
+                if (!string.IsNullOrEmpty(text) && !StyleValueFactory.IsTemplate(text) &&
+                    !(isCap
+                        ? Enum.TryParse<SKStrokeCap>(text, true, out var cap) && Enum.IsDefined(cap)
+                        : Enum.TryParse<SKStrokeJoin>(text, true, out var join) && Enum.IsDefined(join)))
+                    throw new NotSupportedException($"Unsupported {name} '{text}'.");
+            }
+            foreach (var name in new[] { "gapWidth", "offset", "gradient" })
+            {
+                var token = section[name];
+                if (token != null && token.Type != JTokenType.Null &&
+                    !(token.Type == JTokenType.String && StyleValueFactory.IsTemplate(token.Value<string>())) &&
+                    token.Value<float>() != 0)
+                    throw new NotSupportedException($"Line {name} is not supported.");
+            }
+            if (section["dashArray"] is JArray dash)
+            {
+                var values = dash.ToObject<float[]>();
+                if (values.Length > 0 && (values.Length % 2 != 0 || values.Any(x => !float.IsFinite(x) || x <= 0)))
+                    throw new ArgumentException("Line dash array must contain an even number of positive finite values.");
+            }
+        }
+        if (section["translate"] is JArray translation && translation.Any(x => x.Value<double>() != 0))
+            throw new NotSupportedException($"Translation for style type '{type}' is not supported.");
+        if (type == "text")
+        {
+            var align = section["align"]?.Value<string>();
+            if (!string.IsNullOrEmpty(align) && !StyleValueFactory.IsTemplate(align) &&
+                (!Enum.TryParse<SKTextAlign>(align, true, out var parsedAlign) || !Enum.IsDefined(parsedAlign)))
+                throw new NotSupportedException($"Unsupported text alignment '{align}'.");
+            foreach (var name in new[] { "weight", "style", "radiusColor" })
+            {
+                var text = section[name]?.Value<string>();
+                if (!string.IsNullOrEmpty(text) && !StyleValueFactory.IsTemplate(text))
+                    throw new NotSupportedException($"Text {name} is not supported.");
+            }
+            var radius = section["radius"];
+            if (radius != null && radius.Type != JTokenType.Null &&
+                !(radius.Type == JTokenType.String && StyleValueFactory.IsTemplate(radius.Value<string>())) &&
+                radius.Value<float>() != 0)
+                throw new NotSupportedException("Text radius is not supported.");
+            if (section["radiusOpacity"] is { Type: not JTokenType.Null } radiusOpacity &&
+                !(radiusOpacity.Type == JTokenType.String && StyleValueFactory.IsTemplate(radiusOpacity.Value<string>())))
+                throw new NotSupportedException("Text radiusOpacity is not supported.");
+        }
+        if (type == "Raster")
+        {
+            foreach (var (name, neutral) in new[] { ("hueRotate", 0f), ("brightnessMin", 0f),
+                         ("brightnessMax", 1f), ("saturation", 0f), ("contrast", 0f) })
+            {
+                var token = section[name];
+                if (token != null && token.Type != JTokenType.Null &&
+                    !(token.Type == JTokenType.String && StyleValueFactory.IsTemplate(token.Value<string>())) &&
+                    token.Value<float>() != neutral)
+                    throw new NotSupportedException($"Raster {name} is not supported.");
+            }
+        }
+        var resourceName = type == "fill" ? "resource" : type == "symbol" ? "uri" : null;
+        var resource = resourceName == null ? null : section[resourceName]?.Value<string>();
+        if (!string.IsNullOrWhiteSpace(resource) && !StyleValueFactory.IsTemplate(resource))
+        {
+            if (!Uri.TryCreate(resource, UriKind.Absolute, out var uri))
+                throw new ArgumentException($"Invalid resource URI '{resource}'.");
+            if (uri.Scheme == Uri.UriSchemeFile)
+            {
+                var path = uri.GetPath();
+                if (!File.Exists(path))
+                    throw new FileNotFoundException("Style image not found.", path);
+                using var bitmap = SKBitmap.Decode(path);
+                if (bitmap == null)
+                    throw new ArgumentException($"Cannot decode style image '{resource}'.");
+            }
+            else if (type != "fill" || uri.Scheme != "shape" || uri.Host != "times")
+                throw new NotSupportedException($"Unsupported resource URI '{resource}'.");
+        }
+    }
+
+    private static void ValidateStyleProperties(JObject section, string type)
+    {
+        var specific = type switch
+        {
+            "fill" => "opacity color antialias translate translateAnchor pattern resource uri",
+            "spriteFill" => "opacity color translate translateAnchor pattern uri",
+            "line" => "opacity width color dashArray dashOffset lineJoin lineCap translate translateAnchor gapWidth offset blur gradient pattern",
+            "spriteLine" => "opacity width color dashArray dashOffset lineJoin lineCap translate translateAnchor gapWidth offset blur gradient pattern uri",
+            "text" => "property label align color opacity backgroundColor backgroundOpacity radius radiusColor radiusOpacity style font size weight rotate transform offset outlineSize",
+            "symbol" => "size uri",
+            "Raster" => "opacity hueRotate brightnessMin brightnessMax saturation contrast",
+            _ => ""
+        };
+        var allowed = new HashSet<string>(
+            ("type minZoom maxZoom zoomUnit filter " + specific).Split(' ', StringSplitOptions.RemoveEmptyEntries),
+            StringComparer.Ordinal);
+        var unsupported = section.Properties().FirstOrDefault(property => !allowed.Contains(property.Name));
+        if (unsupported != null)
+            throw new NotSupportedException($"Unsupported property '{unsupported.Name}' for style type '{type}'.");
     }
 
     private Style GetSymbolStyle(JObject section)
@@ -212,12 +373,9 @@ public class StyleGroupStore : IStyleGroupStore
 
     private Style GetTextStyle(JObject section)
     {
-        var label = section.GetExpressionV2<string>("property");
-
-        if (label == null || string.IsNullOrEmpty(label.Value))
-        {
-            label = section.GetExpressionV2<string>("label");
-        }
+        var label = section["property"] != null
+            ? section.GetExpressionV2<string>("property")
+            : section.GetExpressionV2<string>("label");
 
         var transform = section.GetExpressionV2<TextTransform>("transform");
         return new TextStyle
@@ -251,9 +409,7 @@ public class StyleGroupStore : IStyleGroupStore
         var resource = section["resource"]?.ToObject<string>();
         var resourceExpression = section.GetExpressionV2<string>("resource");
 
-        if (patternExpression != null && (
-                // !string.IsNullOrEmpty(patternExpression.Script) ||
-                !string.IsNullOrEmpty(patternExpression.Value)))
+        if (!string.IsNullOrWhiteSpace(pattern))
         {
             fillStyle = new SpriteFillStyle
             {
@@ -261,26 +417,11 @@ public class StyleGroupStore : IStyleGroupStore
                 Uri = section.GetExpressionV2<string>("uri")
             };
         }
-        else if (!string.IsNullOrEmpty(pattern))
-        {
-            fillStyle = new SpriteFillStyle
-            {
-                Pattern = CSharpExpressionV2.Create<string>(pattern),
-                Uri = section.GetExpressionV2<string>("uri")
-            };
-        }
-        else if (resourceExpression != null && !string.IsNullOrEmpty(resourceExpression.Value))
+        else if (!string.IsNullOrWhiteSpace(resource))
         {
             fillStyle = new ResourceFillStyle
             {
                 Uri = resourceExpression
-            };
-        }
-        else if (!string.IsNullOrEmpty(resource))
-        {
-            fillStyle = new ResourceFillStyle
-            {
-                Uri = CSharpExpressionV2.Create<string>(resource)
             };
         }
         else

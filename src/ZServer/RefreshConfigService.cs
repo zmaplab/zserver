@@ -62,6 +62,7 @@ public class RefreshConfigService(
             catch (Exception e)
             {
                 logger.LogError("加载样式失败: {Exception}", e);
+                throw;
             }
 
             try
@@ -72,6 +73,7 @@ public class RefreshConfigService(
             catch (Exception e)
             {
                 logger.LogError("加载 SLD 样式失败: {Exception}", e);
+                throw;
             }
 
             var resourceGroupStore = scope.ServiceProvider.GetRequiredService<IResourceGroupStore>();

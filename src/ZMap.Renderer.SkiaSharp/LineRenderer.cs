@@ -7,22 +7,31 @@ namespace ZMap.Renderer.SkiaSharp;
 
 public class LineRenderer(LineStyle style) : SkiaRenderer, ILineRenderer<SKCanvas>
 {
-    protected override SKPaint CreatePaint()
+    protected override SKPaint CreatePaint(ExpressionContext context)
     {
-        var opacity = style.Opacity.Value ?? 1;
-        var width = style.Width.Value ?? 1;
-        var color = style.Color.Value;
-        var dashArray = style.DashArray.Value ?? Array.Empty<float>();
-        var dashOffset = style.DashOffset.Value ?? 1;
-        var lineJoin = style.LineJoin.Value;
-        var cap = style.LineCap.Value;
-        // var translate = _style.Translate.Value;
-        // var translateAnchor = _style.TranslateAnchor?.Value;
-        // var gapWidth = _style.GapWidth.Value;
-        // var offset = _style.Offset.Value;
-        var blur = style.Blur.Value ?? 0;
-        // var gradient = _style.Gradient.Value;
-            
+        var opacity = style.Opacity?.Evaluate(context, 1) ?? 1;
+        var width = style.Width?.Evaluate(context, 1) ?? 1;
+        var color = style.Color?.Evaluate(context, "#000000") ?? "#000000";
+        var dashArray = style.DashArray?.Evaluate(context) ?? Array.Empty<float>();
+        var dashOffset = style.DashOffset?.Evaluate(context, 1) ?? 1;
+        var lineJoin = style.LineJoin?.Evaluate(context);
+        var cap = style.LineCap?.Evaluate(context);
+        if (!string.IsNullOrWhiteSpace(style.Pattern?.Evaluate(context)) ||
+            style.Translate?.Evaluate(context) is { } translation && Array.Exists(translation, x => x != 0) ||
+            (style.GapWidth?.Evaluate(context) ?? 0) != 0 ||
+            (style.Offset?.Evaluate(context) ?? 0) != 0 ||
+            (style.Gradient?.Evaluate(context) ?? 0) != 0)
+            throw new NotSupportedException("Line pattern, translation, gap, offset and gradient are not supported.");
+        var blur = style.Blur?.Evaluate(context, 0) ?? 0;
+
+        if (!string.IsNullOrEmpty(cap) && !Enum.TryParse<SKStrokeCap>(cap, true, out _))
+            throw new NotSupportedException($"Unsupported line cap '{cap}'.");
+        if (!string.IsNullOrEmpty(lineJoin) && !Enum.TryParse<SKStrokeJoin>(lineJoin, true, out _))
+            throw new NotSupportedException($"Unsupported line join '{lineJoin}'.");
+        if (dashArray.Length > 0 &&
+            (dashArray.Length % 2 != 0 || Array.Exists(dashArray, x => !float.IsFinite(x) || x <= 0)))
+            throw new ArgumentException("Line dash array must contain an even number of positive finite values.");
+
         var paint = new SKPaint
         {
             Style = SKPaintStyle.Stroke,
@@ -31,17 +40,17 @@ public class LineRenderer(LineStyle style) : SkiaRenderer, ILineRenderer<SKCanva
             Color = ColorUtility.GetColor(color, opacity)
         };
 
-        if (Enum.TryParse<SKStrokeCap>(cap, out var strokeCap))
+        if (Enum.TryParse<SKStrokeCap>(cap, true, out var strokeCap))
         {
             paint.StrokeCap = strokeCap;
         }
 
-        if (Enum.TryParse<SKStrokeJoin>(lineJoin, out var join))
+        if (Enum.TryParse<SKStrokeJoin>(lineJoin, true, out var join))
         {
             paint.StrokeJoin = join;
         }
 
-        if (dashArray is { Length: 2 })
+        if (dashArray.Length > 0)
         {
             using var pathEffect = SKPathEffect.CreateDash(dashArray, dashOffset);
             paint.PathEffect = pathEffect;

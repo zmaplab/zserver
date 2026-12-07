@@ -28,10 +28,9 @@ public class FilterType
 
     public virtual object Accept(IFilterVisitor visitor, object extraData)
     {
-        if (Items == null || Items.Length == 0)
+        if (Items == null || Items.Length != 1)
         {
-            visitor.Push(default(CSharpExpressionV2));
-            return null;
+            throw new NotSupportedException("SLD Filter must contain exactly one supported predicate.");
         }
 
         var item = Items[0];

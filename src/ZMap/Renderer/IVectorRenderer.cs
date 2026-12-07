@@ -8,5 +8,6 @@ namespace ZMap.Renderer;
 /// <typeparam name="TGraphics"></typeparam>
 public interface IVectorRenderer<in TGraphics> : IRenderer
 {
-    void Render(TGraphics graphics, Geometry content, Envelope extent, int width, int height);
+    void Render(TGraphics graphics, Geometry content, Envelope extent, int width, int height,
+        ExpressionContext context);
 }

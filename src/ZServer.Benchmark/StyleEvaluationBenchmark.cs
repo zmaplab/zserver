@@ -8,13 +8,12 @@ using ZMap.Style;
 namespace ZServer.Benchmark;
 
 /// <summary>
-/// 比较每个 Feature 深克隆样式与请求内复用样式并清理求值状态的运行时开销。
+    /// 比较每个 Feature 克隆样式与请求内复用样式的运行时开销。
 /// </summary>
 [MemoryDiagnoser]
 public class StyleEvaluationBenchmark
 {
     private readonly Geometry _geometry = new Point(1, 1);
-    private readonly IZMapStyleVisitor _visitor = new ZMapStyleVisitor();
     private List<Feature> _features;
     private StyleGroup _template;
     private StyleGroup _reusedGroup;
@@ -55,33 +54,24 @@ public class StyleEvaluationBenchmark
         foreach (var feature in _features)
         {
             var group = _template.Clone();
-            group.Accept(_visitor, feature);
-            checksum += GetChecksum(group);
+            checksum += GetChecksum(group, feature);
         }
 
         return checksum;
     }
 
     /// <summary>
-    /// 优化实现：复用请求级 StyleGroup，并在每个 Feature 完成后清理表达式状态。
+    /// 优化实现：复用请求级 StyleGroup；表达式本身无 Feature 求值状态。
     /// </summary>
     /// <returns>用于防止测试结果被优化掉的确定性校验值。</returns>
     [Benchmark]
-    public int ReuseAndClean()
+    public int ReuseStateless()
     {
         var checksum = 0;
 
         foreach (var feature in _features)
         {
-            try
-            {
-                _reusedGroup.Accept(_visitor, feature);
-                checksum += GetChecksum(_reusedGroup);
-            }
-            finally
-            {
-                _reusedGroup.Clean();
-            }
+            checksum += GetChecksum(_reusedGroup, feature);
         }
 
         return checksum;
@@ -143,14 +133,14 @@ public class StyleEvaluationBenchmark
         };
     }
 
-    private static int GetChecksum(StyleGroup group)
+    private static int GetChecksum(StyleGroup group, Feature feature)
     {
         var fill = (FillStyle)group.Styles[0];
         var line = (LineStyle)group.Styles[1];
         var text = (TextStyle)group.Styles[2];
 
-        return (fill.Color.Value?.Length ?? 0)
-            + (line.Width.Value ?? 0)
-            + (text.Label.Value?.Length ?? 0);
+        return (fill.Color?.Evaluate(feature)?.Length ?? 0)
+            + (line.Width?.Evaluate(feature) ?? 0)
+            + (text.Label?.Evaluate(feature)?.Length ?? 0);
     }
 }

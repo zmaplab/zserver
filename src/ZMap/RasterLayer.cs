@@ -8,21 +8,19 @@ public partial class Layer
     {
         var image = await rasterSource.GetImageAsync(dataSourceExtent);
 
-        foreach (var styleGroup in StyleGroups)
+        var context = new ExpressionContext(
+            zoom: zoom.Units == ZoomUnits.Matrix ? zoom.Value : null,
+            scale: zoom.Units == ZoomUnits.Scale ? zoom.Value : null);
+        foreach (var styleGroup in DefaultStyleSheet.MatchRules(context, zoom))
         {
-            if (!styleGroup.IsVisible(zoom))
-            {
-                continue;
-            }
-
             foreach (var style in styleGroup.Styles)
             {
-                if (!style.IsVisible(zoom) || style is not RasterStyle rasterStyle)
+                if (!style.IsVisible(zoom) || style is not RasterStyle rasterStyle || !style.Matches(context))
                 {
                     continue;
                 }
 
-                service.Render(dataSourceExtent, dataSourceExtent, image, rasterStyle);
+                service.Render(dataSourceExtent, dataSourceExtent, image, rasterStyle, context);
             }
         }
     }

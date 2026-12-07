@@ -67,8 +67,10 @@ public partial class Layer
         // 由于先把 A 的所有 style 渲染完， 再渲染 B， 导致 A 的文字被 B 的填充覆盖
         // 建议是， 文字类等独立图层， 再合并到图层组中来保证渲染效果
         // 我们还是内存控制优先， 一个 bbox 覆盖的矢量数据量太大， 内存直接炸掉
+        var styleSheet = DefaultStyleSheet;
         await foreach (var feature in vectorSource.GetFeaturesAsync(renderEnvelope, Filter))
         {
+            using var featureScope = feature;
             if (feature == null || feature.IsEmpty)
             {
                 continue;
@@ -84,46 +86,24 @@ public partial class Layer
             }
 
             feature.SetEnvironment(environments);
+            var expressionContext = new ExpressionContext(feature,
+                zoom: zoom.Units == ZoomUnits.Matrix ? zoom.Value : null,
+                scale: zoom.Units == ZoomUnits.Scale ? zoom.Value : null);
 
-            foreach (var sg in StyleGroups)
+            foreach (var sg in styleSheet.MatchRules(expressionContext, zoom))
             {
-                if (!sg.IsVisible(zoom))
+                foreach (var style in sg.Styles)
                 {
-                    continue;
-                }
-
-                // LayerStore 为请求返回独立 Layer，且当前 Feature 渲染循环是串行的；
-                // 因此可以复用请求级 StyleGroup，渲染完成后清理表达式状态。
-                try
-                {
-                    sg.Accept(StyleVisitor, feature);
-                    if (sg.Filter?.Value == false)
+                    if (!style.IsVisible(zoom) || style is not VectorStyle vectorStyle ||
+                        !style.Matches(expressionContext))
                     {
                         continue;
                     }
 
-                    foreach (var style in sg.Styles)
-                    {
-                        if (!style.IsVisible(zoom) || style is not VectorStyle vectorStyle)
-                        {
-                            continue;
-                        }
-
-                        if (style.Filter is { Value: not null } && !style.Filter.Value.Value)
-                        {
-                            continue;
-                        }
-
-                        graphicsService.Render(targetEnvelope, feature.Geometry, vectorStyle);
-                    }
-                }
-                finally
-                {
-                    sg.Clean();
+                    graphicsService.Render(targetEnvelope, feature.Geometry, vectorStyle, expressionContext);
                 }
             }
 
-            feature.Dispose();
             count++;
         }
 

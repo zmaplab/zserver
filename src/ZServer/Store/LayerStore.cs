@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using NetTopologySuite.Geometries;
@@ -26,12 +27,25 @@ public class LayerStore(
 
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<LayerStore>());
 
-    private static readonly ConcurrentDictionary<string, Layer> Cache = new();
+    private static ConcurrentDictionary<string, Layer> _cache = new();
 
     public async Task RefreshAsync(List<JObject> configurations)
     {
-        var existKeys = Cache.Keys.ToList();
-        var keys = new List<string>();
+        var sheetDefinitions = new Dictionary<string, JObject>(StringComparer.Ordinal);
+        foreach (var configuration in configurations)
+        {
+            if (configuration["styleSheets"] is not { } sheets)
+                continue;
+            if (sheets is not JObject sheetObject)
+                throw new ArgumentException("styleSheets must be an object.");
+            foreach (var property in sheetObject.Properties())
+            {
+                if (string.IsNullOrWhiteSpace(property.Name) || property.Value is not JObject definition ||
+                    !sheetDefinitions.TryAdd(property.Name, definition))
+                    throw new ArgumentException($"Invalid or duplicate style sheet '{property.Name}'.");
+            }
+        }
+        var next = new ConcurrentDictionary<string, Layer>();
 
         foreach (var configuration in configurations)
         {
@@ -50,22 +64,18 @@ public class LayerStore(
                     ? null
                     : await resourceGroupStore.FindAsync(resourceGroupName);
 
-                var layer = await BindLayerAsync(name, section.Value as JObject, resourceGroup);
+                var layer = await BindLayerAsync(name, section.Value as JObject, resourceGroup, sheetDefinitions);
                 if (layer == null)
                 {
                     continue;
                 }
 
-                keys.Add(name);
-                Cache.AddOrUpdate(name, layer, (_, _) => layer);
+                if (!next.TryAdd(name, layer))
+                    throw new ArgumentException($"Duplicate layer '{name}'.");
             }
         }
 
-        var removedKeys = existKeys.Except(keys);
-        foreach (var removedKey in removedKeys)
-        {
-            Cache.TryRemove(removedKey, out _);
-        }
+        Volatile.Write(ref _cache, next);
     }
 
     // public async Task Refresh(IEnumerable<IConfiguration> configurations)
@@ -104,7 +114,7 @@ public class LayerStore(
 
     public ValueTask<Layer> FindAsync(string layerName)
     {
-        return Cache.TryGetValue(layerName, out var item)
+        return Volatile.Read(ref _cache).TryGetValue(layerName, out var item)
             ? new ValueTask<Layer>(item.Clone())
             : new ValueTask<Layer>();
     }
@@ -127,7 +137,7 @@ public class LayerStore(
 
     public ValueTask<List<Layer>> GetAllAsync()
     {
-        var items = Cache.Values.Select(x => x.Clone()).ToList();
+        var items = Volatile.Read(ref _cache).Values.Select(x => x.Clone()).ToList();
         return new ValueTask<List<Layer>>(items);
     }
 
@@ -139,7 +149,7 @@ public class LayerStore(
             return new ValueTask<List<Layer>>(result);
         }
 
-        foreach (var value in Cache.Values)
+        foreach (var value in Volatile.Read(ref _cache).Values)
         {
             if (value.ResourceGroup?.Name == resourceGroup)
             {
@@ -175,7 +185,7 @@ public class LayerStore(
     // }
 
     private async Task<Layer> BindLayerAsync(string name, JObject section,
-        ResourceGroup resourceGroup)
+        ResourceGroup resourceGroup, Dictionary<string, JObject> sheetDefinitions)
     {
         if (section == null)
         {
@@ -193,7 +203,7 @@ public class LayerStore(
         }
 
         var source = sourceOrigin.Clone();
-        var styleGroups = await RestoreStyleGroupsAsync(section);
+        var styleGroups = await RestoreStyleGroupsAsync(section, name);
         var extent = section["extent"]?.ToObject<double[]>();
         Envelope envelope = null;
         if (extent is { Length: 4 })
@@ -206,6 +216,31 @@ public class LayerStore(
             Buffers = section["buffers"]?.ToObject<List<GridBuffer>>() ?? new List<GridBuffer>(),
             Enabled = section["enabled"]?.ToObject<bool>() ?? true
         };
+        if (section["availableStyles"] is { } availableToken)
+        {
+            if (section["styleGroups"] is JArray { Count: > 0 })
+                throw new ArgumentException($"Layer '{name}' cannot combine legacy styleGroups with availableStyles.");
+            if (availableToken is not JArray available || available.Count == 0 ||
+                available.Any(x => x.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)x)))
+                throw new ArgumentException($"Layer '{name}' availableStyles must be a non-empty array of IDs.");
+            var defaultId = section["defaultStyle"]?.Value<string>();
+            var sheets = new List<StyleSheet>();
+            foreach (var idToken in available)
+            {
+                var id = (string)idToken;
+                if (!sheetDefinitions.TryGetValue(id, out var definition))
+                    throw new ArgumentException($"Layer '{name}' references missing style sheet '{id}'.");
+                if (definition["rules"] is not JArray rules ||
+                    rules.Any(x => x.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)x)))
+                    throw new ArgumentException($"Style sheet '{id}' rules must be an array of style group IDs.");
+                var ruleSection = new JObject { ["styleGroups"] = rules.DeepClone() };
+                sheets.Add(new StyleSheet(await RestoreStyleGroupsAsync(ruleSection, name),
+                    id, definition["name"]?.Value<string>(), definition["description"]?.Value<string>()));
+            }
+            layer.ConfigureStyles(sheets, defaultId);
+        }
+        else if (section["defaultStyle"] != null)
+            throw new ArgumentException($"Layer '{name}' specifies defaultStyle without availableStyles.");
         return layer;
     }
 
@@ -236,7 +271,7 @@ public class LayerStore(
     //     return group;
     // }
 
-    private async Task<List<StyleGroup>> RestoreStyleGroupsAsync(JObject section)
+    private async Task<List<StyleGroup>> RestoreStyleGroupsAsync(JObject section, string layerName)
     {
         var group = new List<StyleGroup>();
 
@@ -256,8 +291,18 @@ public class LayerStore(
             }
 
             var sldStyleGroups = await sldStore.FindAsync(name);
+            if (styleGroup == null && sldStyleGroups == null)
+                throw new InvalidOperationException($"Style reference '{name}' was not found.");
+            if (styleGroup != null && sldStyleGroups != null)
+                throw new InvalidOperationException($"Style reference '{name}' is ambiguous.");
             if (sldStyleGroups != null)
             {
+                if (sldStyleGroups is SldStyleGroups { LayerName: { } target } &&
+                    !string.Equals(target, layerName, StringComparison.Ordinal))
+                    throw new InvalidOperationException($"SLD '{name}' targets layer '{target}', not '{layerName}'.");
+                if (sldStyleGroups.Any(x => x.SldLayerName != null &&
+                    !string.Equals(x.SldLayerName, layerName, StringComparison.Ordinal)))
+                    throw new InvalidOperationException($"SLD '{name}' does not target layer '{layerName}'.");
                 group.AddRange(sldStyleGroups.Select(x => x.Clone()));
             }
         }

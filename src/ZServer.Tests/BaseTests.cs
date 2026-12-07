@@ -30,6 +30,7 @@ public abstract class BaseTests
         serviceCollection.AddMemoryCache();
         serviceCollection.AddLogging(x => x.AddConsole());
         serviceCollection.AddZServer(configuration);
+        serviceCollection.AddScoped<ISldStore>(_ => new SldStore("sld-unconfigured-for-layer-tests"));
         serviceCollection.TryAddSingleton(configuration);
         serviceCollection.TryAddSingleton<RefreshConfigService>();
         Service = serviceCollection.BuildServiceProvider();

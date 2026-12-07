@@ -6,7 +6,7 @@ public abstract class Style : IVisibleLimit
     /// 过滤表达式， 解析成一个 Func<Feature, bool> 方法
     /// 只有满足条件才会渲染
     /// </summary>
-    public CSharpExpressionV2<bool?> Filter { get; set; }
+    public StyleValue<bool?> Filter { get; set; }
 
     /// <summary>
     /// 最小显示范围
@@ -23,17 +23,24 @@ public abstract class Style : IVisibleLimit
     /// </summary>
     public ZoomUnits ZoomUnit { get; set; }
 
-    public virtual void Accept(IZMapStyleVisitor _, Feature feature)
+    /// <summary>
+    /// 判断当前 Feature 是否满足样式过滤条件。
+    /// </summary>
+    /// <param name="feature">待判断的 Feature。</param>
+    /// <returns>过滤条件未配置或结果不是 false 时返回 true。</returns>
+    public bool Matches(ExpressionContext context)
     {
-        Filter?.Accept(feature);
+        return Filter?.Evaluate(context) != false;
     }
 
     /// <summary>
-    /// 清理样式本次 Feature 求值产生的表达式状态。
+    /// 使用 Feature 判断样式是否匹配。
     /// </summary>
-    public virtual void Clean()
+    /// <param name="feature">待判断的空间要素。</param>
+    /// <returns>样式过滤条件是否匹配。</returns>
+    public bool Matches(Feature feature)
     {
-        Filter?.Clean();
+        return Matches(new ExpressionContext(feature));
     }
 
     public abstract Style Clone();

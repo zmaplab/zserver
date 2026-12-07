@@ -7,8 +7,10 @@ namespace ZMap;
 /// </summary>
 public partial class Layer : IVisibleLimit
 {
-    public static readonly IZMapStyleVisitor StyleVisitor = new ZMapStyleVisitor();
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<Layer>());
+    private readonly List<StyleSheet> _alternativeStyles = [];
+    private List<StyleSheet> _configuredStyles;
+    private string _configuredDefaultStyleId;
 
     /// <summary>
     /// 图层名称
@@ -44,6 +46,51 @@ public partial class Layer : IVisibleLimit
     /// 样式
     /// </summary>
     public List<StyleGroup> StyleGroups { get; set; }
+
+    /// <summary>由既有样式组按顺序组成的默认样式表。</summary>
+    public StyleSheet DefaultStyleSheet => _configuredStyles?.First(x => x.Id == _configuredDefaultStyleId)
+        ?? new StyleSheet(StyleGroups, DefaultStyleSheetId, Name);
+
+    /// <summary>旧样式组组合后的默认发布标识。</summary>
+    public string DefaultStyleSheetId => _configuredDefaultStyleId ?? $"{Name}-default";
+
+    /// <summary>按发布顺序列出默认样式和显式添加的备选样式。</summary>
+    public IReadOnlyList<StyleSheet> AvailableStyles => _configuredStyles != null
+        ? _configuredStyles.AsReadOnly() : [DefaultStyleSheet, .. _alternativeStyles];
+
+    /// <summary>按引用顺序发布显式样式，并指定其中唯一的默认项。</summary>
+    /// <param name="styles">按发布顺序排列的样式表。</param>
+    /// <param name="defaultId">必须出现在列表中的默认样式标识。</param>
+    /// <exception cref="ArgumentException">样式为空、标识重复或默认项不存在。</exception>
+    public void ConfigureStyles(IEnumerable<StyleSheet> styles, string defaultId)
+    {
+        ArgumentNullException.ThrowIfNull(styles);
+        var items = styles.ToList();
+        if (items.Count == 0 || items.Any(x => x == null || string.IsNullOrWhiteSpace(x.Id)) ||
+            items.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != items.Count ||
+            !items.Any(x => string.Equals(x.Id, defaultId, StringComparison.Ordinal)))
+            throw new ArgumentException("Published styles require unique IDs and a published default.");
+        _configuredStyles = items;
+        _configuredDefaultStyleId = defaultId;
+        StyleGroups = items.First(x => x.Id == defaultId).Rules.ToList();
+        _alternativeStyles.Clear();
+    }
+
+    /// <summary>发布一个具有独立标识的备选样式表。</summary>
+    /// <param name="styleSheet">样式表，其标识必须非空且在图层内唯一。</param>
+    /// <exception cref="ArgumentNullException">样式表为 null。</exception>
+    /// <exception cref="ArgumentException">标识为空或与已发布的样式重复。</exception>
+    public void PublishStyle(StyleSheet styleSheet)
+    {
+        ArgumentNullException.ThrowIfNull(styleSheet);
+        if (string.IsNullOrWhiteSpace(styleSheet.Id) ||
+            AvailableStyles.Any(x => string.Equals(x.Id, styleSheet.Id, StringComparison.Ordinal)))
+            throw new ArgumentException("Style sheet ID must be non-empty and unique within the layer.", nameof(styleSheet));
+        if (_configuredStyles != null)
+            _configuredStyles.Add(styleSheet);
+        else
+            _alternativeStyles.Add(styleSheet);
+    }
 
     /// <summary>
     /// 是否启用
@@ -113,6 +160,10 @@ public partial class Layer : IVisibleLimit
 
     public void SetStyle(StyleGroup styleGroup)
     {
+        ArgumentNullException.ThrowIfNull(styleGroup);
+        _configuredStyles = null;
+        _configuredDefaultStyleId = null;
+        _alternativeStyles.Clear();
         StyleGroups = [styleGroup];
     }
 
@@ -209,7 +260,7 @@ public partial class Layer : IVisibleLimit
             styleGroups.Add(styleGroup.Clone());
         }
 
-        return new Layer(ResourceGroup, Services, Name, Source.Clone(), styleGroups, Envelope)
+        var layer = new Layer(ResourceGroup, Services, Name, Source.Clone(), styleGroups, Envelope)
         {
             ResourceId = ResourceId,
             MinZoom = MinZoom,
@@ -218,6 +269,14 @@ public partial class Layer : IVisibleLimit
             Enabled = Enabled,
             Buffers = Buffers
         };
+        foreach (var sheet in _alternativeStyles)
+            layer.PublishStyle(new StyleSheet(sheet.Rules.Select(rule => rule.Clone()).ToList(),
+                sheet.Id, sheet.Name, sheet.Description));
+        if (_configuredStyles != null)
+            layer.ConfigureStyles(_configuredStyles.Select(sheet => new StyleSheet(
+                sheet.Rules.Select(rule => rule.Clone()).ToList(), sheet.Id, sheet.Name, sheet.Description)),
+                _configuredDefaultStyleId);
+        return layer;
     }
 
     // public void ClearEnvironments()

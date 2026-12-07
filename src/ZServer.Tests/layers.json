@@ -23,12 +23,11 @@
           "opacity": "{{ feature[\"opacity\"] }}",
           "color": "{{ feature[\"color\"] }}",
           "translate": [
-            1,
-            2
+            0,
+            0
           ],
           "translateAnchor": "{{ (ZMap.Style.TranslateAnchor)Enum.Parse(typeof(ZMap.Style.TranslateAnchor), feature[\"translateAnchor\"]) }}",
-          "pattern": "sprite pattern",
-          "uri": "file://images/colorblocks1.png"
+          "pattern": ""
         },
         {
           "type": "line",
@@ -40,24 +39,23 @@
             1.0
           ],
           "dashOffset": 10,
-          "lineJoin": "lineJoin string",
+          "lineJoin": "round",
           "translate": [
-            1.0,
-            2.0
+            0.0,
+            0.0
           ],
           "translateAnchor": "{{ (ZMap.Style.TranslateAnchor)Enum.Parse(typeof(ZMap.Style.TranslateAnchor), feature[\"translateAnchor\"]) }}",
           "gapWidth": "{{ feature[\"gapWidth\"] }}",
           "offset": "{{ feature[\"offset\"] }}",
           "blur": "{{ feature[\"blur\"] }}",
           "gradient": "{{ feature[\"gradient\"] }}",
-          "pattern": "{{ feature[\"sprite-pattern\"] }}",
-          "uri": "{{ feature[\"uri\"] }}"
+          "pattern": "{{ feature[\"sprite-pattern\"] }}"
         },
         {
           "filter": false,
           "type": "text",
           "label": "property expression",
-          "align": "auto",
+          "align": "center",
           "font": [
             "Open Sans Regular",
             "Arial Unicode MS Regular"

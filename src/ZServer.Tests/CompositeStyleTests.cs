@@ -37,8 +37,6 @@ public class CompositeStyleTests : BaseTests
             DashOffset = CSharpExpressionV2.Create<float?>("0"),
             LineCap = CSharpExpressionV2.Create<string>("Round"),
             LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Translate = CSharpExpressionV2.Create<double[]>("new double[] { 1, 1}"),
-            GapWidth = CSharpExpressionV2.Create<int?>("10"),
             Offset = CSharpExpressionV2.Create<int?>("0"),
             Blur = CSharpExpressionV2.Create<int?>("0"),
             Gradient = CSharpExpressionV2.Create<int?>("0")
@@ -53,12 +51,10 @@ public class CompositeStyleTests : BaseTests
         foreach (var feature in data)
         {
             var s1 = (FillStyle)style1.Clone();
-            s1.Accept(Layer.StyleVisitor, feature);
-            graphicsService.Render(Extent, feature.Geometry, s1);
+            graphicsService.Render(Extent, feature.Geometry, s1, feature);
 
             var s2 = (LineStyle)style2.Clone();
-            s2.Accept(Layer.StyleVisitor, feature);
-            graphicsService.Render(Extent, feature.Geometry, s2);
+            graphicsService.Render(Extent, feature.Geometry, s2, feature);
         }
 
         var stream = graphicsService.GetImage("image/png");
@@ -87,8 +83,6 @@ public class CompositeStyleTests : BaseTests
             DashOffset = CSharpExpressionV2.Create<float?>("0"),
             LineCap = CSharpExpressionV2.Create<string>("Round"),
             LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Translate = CSharpExpressionV2.Create<double[]>("new double[] { 1, 1} "),
-            GapWidth = CSharpExpressionV2.Create<int?>("10"),
             Offset = CSharpExpressionV2.Create<int?>("0"),
             Blur = CSharpExpressionV2.Create<int?>("0"),
             Gradient = CSharpExpressionV2.Create<int?>("0")
@@ -100,8 +94,8 @@ public class CompositeStyleTests : BaseTests
             new SkiaGraphicsService(width, height);
         foreach (var feature in data)
         {
-            graphicsService.Render(Extent, feature.Geometry, style1);
-            graphicsService.Render(Extent, feature.Geometry, style2);
+            graphicsService.Render(Extent, feature.Geometry, style1, feature);
+            graphicsService.Render(Extent, feature.Geometry, style2, feature);
         }
 
         var stream = graphicsService.GetImage("image/png");

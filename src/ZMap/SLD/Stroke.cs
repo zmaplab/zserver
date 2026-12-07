@@ -63,9 +63,14 @@ public class Stroke
 
     public void Accept(IStyleVisitor visitor, object extraData)
     {
+        if (GraphicFill != null || GraphicStroke != null || Parameters?.Any(x => x == null ||
+            (x.Name != "stroke" && x.Name != "stroke-width" && x.Name != "stroke-opacity" &&
+             x.Name != "stroke-linejoin" && x.Name != "stroke-linecap" &&
+             x.Name != "stroke-dasharray" && x.Name != "stroke-dashoffset")) == true)
+            throw new NotSupportedException("Unsupported SLD stroke parameter or graphic.");
         if (visitor.Pop() is not LineStyle strokeStyle)
         {
-            return;
+            throw new InvalidOperationException("SLD stroke requires a line style.");
         }
 
         strokeStyle.Color =

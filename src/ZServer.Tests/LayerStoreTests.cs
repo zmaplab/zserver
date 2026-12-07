@@ -28,7 +28,7 @@ public class LayerStoreTests : BaseTests
         await resourceGroupStore.RefreshAsync(new List<JObject> { json });
         var sourceStore = new SourceStore();
         await sourceStore.RefreshAsync(new List<JObject> { json });
-        var sldStore = new SldStore();
+        var sldStore = new SldStore("sld-unconfigured-for-layer-tests");
         await sldStore.RefreshAsync(new List<JObject> { json });
 
         var store = new LayerStore(styleGroupStore, resourceGroupStore, sourceStore, sldStore);
@@ -112,23 +112,21 @@ public class LayerStoreTests : BaseTests
         var lineStyle = (LineStyle)layer.StyleGroups.ElementAt(0).Styles[1];
         var textStyle = (TextStyle)layer.StyleGroups.ElementAt(0).Styles[2];
         
-        fillStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
-        lineStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
-        textStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
+        var feature = new Feature(new Point(0, 0), new Dictionary<string, dynamic>());
 
         Assert.True(fillStyle.Antialias);
-        Assert.Equal(1, fillStyle.Opacity.Value);
-        Assert.Equal("#3ed53e", fillStyle.Color.Value);
+        Assert.Equal(1, fillStyle.Opacity.Evaluate(feature));
+        Assert.Equal("#3ed53e", fillStyle.Color.Evaluate(feature));
 
-        Assert.Equal(1, lineStyle.Opacity.Value);
-        Assert.Equal("#DC143C", lineStyle.Color.Value);
+        Assert.Equal(1, lineStyle.Opacity.Evaluate(feature));
+        Assert.Equal("#DC143C", lineStyle.Color.Evaluate(feature));
 
-        Assert.Equal("city", textStyle.Label.Value);
-        Assert.Equal("#008000", textStyle.Color.Value);
-        Assert.Equal(2, textStyle.Font.Value.Count);
-        Assert.Equal("Open Sans Regular", textStyle.Font.Value.ElementAt(0));
-        Assert.Equal("Arial Unicode MS Regular", textStyle.Font.Value[1]);
-        Assert.Equal(16, textStyle.Size.Value);
+        Assert.Equal("city", textStyle.Label.Evaluate(feature));
+        Assert.Equal("#008000", textStyle.Color.Evaluate(feature));
+        Assert.Equal(2, textStyle.Font.Evaluate(feature).Count);
+        Assert.Equal("Open Sans Regular", textStyle.Font.Evaluate(feature).ElementAt(0));
+        Assert.Equal("Arial Unicode MS Regular", textStyle.Font.Evaluate(feature)[1]);
+        Assert.Equal(16, textStyle.Size.Evaluate(feature));
     }
 
     [Fact]
@@ -168,23 +166,21 @@ public class LayerStoreTests : BaseTests
         var fillStyle = (FillStyle)layer.StyleGroups.ElementAt(0).Styles.ElementAt(0);
         var lineStyle = (LineStyle)layer.StyleGroups.ElementAt(0).Styles[1];
         var textStyle = (TextStyle)layer.StyleGroups.ElementAt(0).Styles[2];
-        fillStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
-        lineStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
-        textStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
+        var feature = new Feature(new Point(0, 0), new Dictionary<string, dynamic>());
         
         Assert.True(fillStyle.Antialias);
-        Assert.Equal(1, fillStyle.Opacity.Value);
-        Assert.Equal("#3ed53e", fillStyle.Color.Value);
+        Assert.Equal(1, fillStyle.Opacity.Evaluate(feature));
+        Assert.Equal("#3ed53e", fillStyle.Color.Evaluate(feature));
 
-        Assert.Equal(1, lineStyle.Opacity.Value);
-        Assert.Equal("#DC143C", lineStyle.Color.Value);
+        Assert.Equal(1, lineStyle.Opacity.Evaluate(feature));
+        Assert.Equal("#DC143C", lineStyle.Color.Evaluate(feature));
 
-        Assert.Equal("city", textStyle.Label.Value);
-        Assert.Equal("#008000", textStyle.Color.Value);
-        Assert.Equal(2, textStyle.Font.Value.Count);
-        Assert.Equal("Open Sans Regular", textStyle.Font.Value.ElementAt(0));
-        Assert.Equal("Arial Unicode MS Regular", textStyle.Font.Value[1]);
-        Assert.Equal(16, textStyle.Size.Value);
+        Assert.Equal("city", textStyle.Label.Evaluate(feature));
+        Assert.Equal("#008000", textStyle.Color.Evaluate(feature));
+        Assert.Equal(2, textStyle.Font.Evaluate(feature).Count);
+        Assert.Equal("Open Sans Regular", textStyle.Font.Evaluate(feature).ElementAt(0));
+        Assert.Equal("Arial Unicode MS Regular", textStyle.Font.Evaluate(feature)[1]);
+        Assert.Equal(16, textStyle.Size.Evaluate(feature));
     }
 
     [Fact]
@@ -228,23 +224,21 @@ public class LayerStoreTests : BaseTests
         var pgFillStyle = (FillStyle)pgLayer.StyleGroups.ElementAt(0).Styles.ElementAt(0);
         var pgLineStyle = (LineStyle)pgLayer.StyleGroups.ElementAt(0).Styles[1];
         var pgTextStyle = (TextStyle)pgLayer.StyleGroups.ElementAt(0).Styles[2];
-        pgFillStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
-        pgLineStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
-        pgTextStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
+        var pgFeature = new Feature(new Point(0, 0), new Dictionary<string, dynamic>());
         
         Assert.True(pgFillStyle.Antialias);
-        Assert.Equal(1, pgFillStyle.Opacity.Value);
-        Assert.Equal("#3ed53e", pgFillStyle.Color.Value);
+        Assert.Equal(1, pgFillStyle.Opacity.Evaluate(pgFeature));
+        Assert.Equal("#3ed53e", pgFillStyle.Color.Evaluate(pgFeature));
 
-        Assert.Equal(1, pgLineStyle.Opacity.Value);
-        Assert.Equal("#DC143C", pgLineStyle.Color.Value);
+        Assert.Equal(1, pgLineStyle.Opacity.Evaluate(pgFeature));
+        Assert.Equal("#DC143C", pgLineStyle.Color.Evaluate(pgFeature));
 
-        Assert.Equal("city", pgTextStyle.Label.Value);
-        Assert.Equal("#008000", pgTextStyle.Color.Value);
-        Assert.Equal(2, pgTextStyle.Font.Value.Count);
-        Assert.Equal("Open Sans Regular", pgTextStyle.Font.Value.ElementAt(0));
-        Assert.Equal("Arial Unicode MS Regular", pgTextStyle.Font.Value[1]);
-        Assert.Equal(16, pgTextStyle.Size.Value);
+        Assert.Equal("city", pgTextStyle.Label.Evaluate(pgFeature));
+        Assert.Equal("#008000", pgTextStyle.Color.Evaluate(pgFeature));
+        Assert.Equal(2, pgTextStyle.Font.Evaluate(pgFeature).Count);
+        Assert.Equal("Open Sans Regular", pgTextStyle.Font.Evaluate(pgFeature).ElementAt(0));
+        Assert.Equal("Arial Unicode MS Regular", pgTextStyle.Font.Evaluate(pgFeature)[1]);
+        Assert.Equal(16, pgTextStyle.Size.Evaluate(pgFeature));
 
         Assert.Equal(2, shpLayer.Services.Count);
         Assert.Equal(ServiceType.WMS, shpLayer.Services.ElementAt(0));
@@ -270,22 +264,20 @@ public class LayerStoreTests : BaseTests
         var shpFillStyle = (FillStyle)shpLayer.StyleGroups.ElementAt(0).Styles.ElementAt(0);
         var shpLineStyle = (LineStyle)shpLayer.StyleGroups.ElementAt(0).Styles[1];
         var shpTextStyle = (TextStyle)shpLayer.StyleGroups.ElementAt(0).Styles[2];
-        shpFillStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
-        shpLineStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
-        shpTextStyle.Accept(new ZMapStyleVisitor(), new Feature(new Point(0, 0), new Dictionary<string, dynamic>()));
+        var shpFeature = new Feature(new Point(0, 0), new Dictionary<string, dynamic>());
         
         Assert.True(shpFillStyle.Antialias);
-        Assert.Equal(1, shpFillStyle.Opacity.Value);
-        Assert.Equal("#3ed53e", shpFillStyle.Color.Value);
+        Assert.Equal(1, shpFillStyle.Opacity.Evaluate(shpFeature));
+        Assert.Equal("#3ed53e", shpFillStyle.Color.Evaluate(shpFeature));
 
-        Assert.Equal(1, shpLineStyle.Opacity.Value);
-        Assert.Equal("#DC143C", shpLineStyle.Color.Value);
+        Assert.Equal(1, shpLineStyle.Opacity.Evaluate(shpFeature));
+        Assert.Equal("#DC143C", shpLineStyle.Color.Evaluate(shpFeature));
 
-        Assert.Equal("city", shpTextStyle.Label.Value);
-        Assert.Equal("#008000", shpTextStyle.Color.Value);
-        Assert.Equal(2, shpTextStyle.Font.Value.Count);
-        Assert.Equal("Open Sans Regular", shpTextStyle.Font.Value.ElementAt(0));
-        Assert.Equal("Arial Unicode MS Regular", shpTextStyle.Font.Value[1]);
-        Assert.Equal(16, shpTextStyle.Size.Value);
+        Assert.Equal("city", shpTextStyle.Label.Evaluate(shpFeature));
+        Assert.Equal("#008000", shpTextStyle.Color.Evaluate(shpFeature));
+        Assert.Equal(2, shpTextStyle.Font.Evaluate(shpFeature).Count);
+        Assert.Equal("Open Sans Regular", shpTextStyle.Font.Evaluate(shpFeature).ElementAt(0));
+        Assert.Equal("Arial Unicode MS Regular", shpTextStyle.Font.Evaluate(shpFeature)[1]);
+        Assert.Equal(16, shpTextStyle.Size.Evaluate(shpFeature));
     }
 }

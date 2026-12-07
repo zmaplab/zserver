@@ -1,7 +1,5 @@
 using System;
-using Microsoft.Extensions.Logging;
 using SkiaSharp;
-using ZMap.Infrastructure;
 using Convert = System.Convert;
 
 namespace ZMap.Renderer.SkiaSharp.Utilities;
@@ -9,23 +7,22 @@ namespace ZMap.Renderer.SkiaSharp.Utilities;
 public class ColorUtility
 {
     private static readonly SKColor DefaultColor = SKColors.Black;
-    private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<ColorUtility>());
 
     public static SKColor GetColor(string hexString, float opacity = 1)
     {
-        if (string.IsNullOrEmpty(hexString))
+        if (hexString == null)
         {
             return DefaultColor;
         }
 
         if (!SKColor.TryParse(hexString, out var color))
         {
-            Logger.Value.LogWarning("RGB {IncorrectColorHexString} 不是一个合法的颜色", color);
-            return DefaultColor;
+            throw new FormatException($"Invalid color '{hexString}'.");
         }
 
-        opacity = opacity > 1 ? 1 : opacity;
-        var alpha = Convert.ToByte(Math.Round(opacity / 0.0039215, 0));
+        if (!float.IsFinite(opacity) || opacity < 0 || opacity > 1)
+            throw new ArgumentOutOfRangeException(nameof(opacity), "Opacity must be between 0 and 1.");
+        var alpha = Convert.ToByte(Math.Round(opacity * 255, 0));
         return color.WithAlpha(alpha);
     }
 }

@@ -56,19 +56,16 @@ public class Fill : IStyle
 
     public object Accept(IStyleVisitor visitor, object extraData)
     {
+        if (Parameters?.Any(x => x == null || (x.Name != "fill" && x.Name != "fill-opacity")) == true)
+            throw new NotSupportedException("Unsupported SLD fill parameter.");
         if (visitor.Pop() is not FillStyle fillStyle)
         {
-            // TODO: 是不是应该报错？
-            return null;
+            throw new InvalidOperationException("SLD fill requires a fill style.");
         }
 
         fillStyle.Color =
             Color.BuildExpressionV2<string>(visitor, extraData);
         fillStyle.Opacity = Opacity.BuildExpressionV2<float?>(visitor, extraData);
-
-        var translate = Parameters.FirstOrDefault(x => x.Name == "fill-translate");
-        fillStyle.Translate =
-            translate.BuildArrayExpressionV2<double[]>(visitor as IExpressionVisitor, extraData);
 
         visitor.Push(fillStyle);
 

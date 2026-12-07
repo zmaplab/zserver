@@ -1,4 +1,5 @@
 ﻿using ZMap.Infrastructure;
+using ZMap.Style;
 
 namespace ZMap.DynamicCompiler;
 
@@ -26,7 +27,27 @@ public class NatashaDynamicCompiler : CSharpDynamicCompiler
 //         return f;
 //     }
 
-    protected override Func<Feature, T> BuildFunc<T>(string script)
+    protected override Func<ExpressionContext, T> BuildFunc<T>(string script)
+    {
+        var type = typeof(T).GetDevelopName();
+        var body = $"""
+                    var feature = context.Feature;
+                    return ({type})({script});
+                    """;
+        var f = FastMethodOperator.DefaultDomain().Param(typeof(ExpressionContext), "context")
+            .Using("System")
+            .Using("System.Collections")
+            .Using("System.Collections.Generic")
+            .Using("System.Linq")
+            .Using("System.Text.Json")
+            .Using("NetTopologySuite.Features")
+            .Using("Newtonsoft.Json.Linq")
+            .Body(body)
+            .Compile<Func<ExpressionContext, T>>();
+        return f;
+    }
+
+    protected override Func<Feature, T> BuildFeatureFunc<T>(string script)
     {
         var type = typeof(T).GetDevelopName();
         var body = $"""

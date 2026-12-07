@@ -150,22 +150,17 @@ public class StyledLayerDescriptorTests : BaseTests
         Assert.Equal(4, styleGroups[0].Styles.Count);
 
         var style1 = (LineStyle)styleGroups[0].Styles[1];
-        Assert.Equal(4, style1.DashArray.Value[0]);
-        Assert.Equal(2, style1.DashArray.Value[1]);
-
-        var styleVisitor = new ZMapStyleVisitor();
-        foreach (var styleGroup in styleGroups)
+        var evaluatedFeature = new Feature(new Point(1, 1), new Dictionary<string, dynamic>
         {
-            styleGroup.Accept(styleVisitor, new Feature(new Point(1, 1), new Dictionary<string, dynamic>
-            {
-                { "dasharray", "14 22" },
-                { "COMID", 14444D }
-            }));
-        }
+            { "dasharray", "14 22" },
+            { "COMID", 14444D }
+        });
+        Assert.Equal(4, style1.DashArray.Evaluate(evaluatedFeature)[0]);
+        Assert.Equal(2, style1.DashArray.Evaluate(evaluatedFeature)[1]);
 
         var style3 = (LineStyle)styleGroups[0].Styles[2];
-        Assert.Equal(14, style3.DashArray.Value[0]);
-        Assert.Equal(22, style3.DashArray.Value[1]);
+        Assert.Equal(14, style3.DashArray.Evaluate(evaluatedFeature)[0]);
+        Assert.Equal(22, style3.DashArray.Evaluate(evaluatedFeature)[1]);
     }
 
     [Fact]

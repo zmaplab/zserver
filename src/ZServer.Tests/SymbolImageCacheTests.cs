@@ -4,16 +4,17 @@ using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using SkiaSharp;
 using Xunit;
+using ZMap;
 using ZMap.Infrastructure;
 using ZMap.Renderer.SkiaSharp;
 using ZMap.Style;
 
 namespace ZServer.Tests;
 
-/// <summary>验证符号图片的回退、重试及位图租约生命周期。</summary>
+/// <summary>验证符号图片的错误报告、重试及位图租约生命周期。</summary>
 public class SymbolImageCacheTests
 {
-    /// <summary>图片不存在或无法解码时绘制默认图片，文件修复后重新加载。</summary>
+    /// <summary>图片不存在或无法解码时报告错误，文件修复后重新加载。</summary>
     [Fact]
     public void MissingAndInvalidImagesCanBeRetried()
     {
@@ -22,13 +23,11 @@ public class SymbolImageCacheTests
         {
             var uri = new CSharpExpressionV2<string>(_ => new Uri(path).AbsoluteUri);
             var size = new CSharpExpressionV2<int?>(_ => 16);
-            uri.Accept(null);
-            size.Accept(null);
             var renderer = new SymbolRenderer(new SymbolStyle { Uri = uri, Size = size });
 
-            Assert.Equal(SKColors.White, Draw(renderer));
+            Assert.Throws<InvalidOperationException>(() => Draw(renderer));
             File.WriteAllText(path, "invalid image");
-            Assert.Equal(SKColors.White, Draw(renderer));
+            Assert.Throws<InvalidOperationException>(() => Draw(renderer));
             using (var image = new SKBitmap(2, 2))
             using (var canvas = new SKCanvas(image))
             using (var stream = File.Create(path))
@@ -73,7 +72,8 @@ public class SymbolImageCacheTests
     {
         using var bitmap = new SKBitmap(32, 32);
         using var canvas = new SKCanvas(bitmap);
-        renderer.Render(canvas, new Point(0, 0), new Envelope(-1, 1, -1, 1), 32, 32);
+        renderer.Render(canvas, new Point(0, 0), new Envelope(-1, 1, -1, 1), 32, 32,
+            new Feature(new Point(0, 0), null));
         return bitmap.GetPixel(16, 16);
     }
 }

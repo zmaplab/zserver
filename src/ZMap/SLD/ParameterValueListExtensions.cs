@@ -4,7 +4,7 @@ public static class ParameterValueListExtensions
 {
     public static ParameterValue GetOrDefault(this NamedParameter[] parameters, string name)
     {
-        return parameters.FirstOrDefault(x => x.Name == name);
+        return parameters?.FirstOrDefault(x => x?.Name == name);
     }
 
     public static CSharpExpressionV2<T> BuildExpressionV2<T>(this ParameterValue parameter, IStyleVisitor visitor,
@@ -12,7 +12,7 @@ public static class ParameterValueListExtensions
     {
         if (parameter == null)
         {
-            return CSharpExpressionV2.Create<T>("default");
+            return new CSharpExpressionV2<T>(null);
         }
         else
         {
@@ -20,7 +20,7 @@ public static class ParameterValueListExtensions
             var value = visitor.Pop();
             if (value == null)
             {
-                return CSharpExpressionV2.Create<T>("default");
+                return new CSharpExpressionV2<T>(null);
             }
 
             return CSharpExpressionV2.Create<T>(value.ToString());
@@ -78,7 +78,7 @@ public static class ParameterValueListExtensions
     {
         if (parameter == null)
         {
-            return CSharpExpressionV2.Create<T>("default");
+            return new CSharpExpressionV2<T>(null);
         }
         else
         {
@@ -102,10 +102,14 @@ public static class ParameterValueListExtensions
 
             if (string.IsNullOrWhiteSpace(text))
             {
-                return CSharpExpressionV2.Create<T>("default");
+                return new CSharpExpressionV2<T>(null);
             }
 
-            var array = text.Replace(' ', ',');
+            var array = typeof(T) == typeof(float[])
+                ? string.Join(",", text.Split([' ', ',', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                    .Select(x => float.Parse(x, System.Globalization.CultureInfo.InvariantCulture)
+                        .ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "f"))
+                : text.Replace(' ', ',');
             return CSharpExpressionV2.Create<T>($$"""
                                                new {{typeof(T).FullName}} { {{array}} }
                                                """);

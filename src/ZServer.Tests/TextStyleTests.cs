@@ -35,7 +35,7 @@ public class TextStyleTests : BaseTests
 
         foreach (var feature in data)
         {
-            graphicsService.Render(Extent, feature.Geometry, style);
+            graphicsService.Render(Extent, feature.Geometry, style, feature);
         }
 
         var stream = graphicsService.GetImage("image/png");

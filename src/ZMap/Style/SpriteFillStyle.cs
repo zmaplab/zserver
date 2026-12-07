@@ -2,13 +2,6 @@ namespace ZMap.Style;
 
 public class SpriteFillStyle : ResourceFillStyle
 {
-    public override void Accept(IZMapStyleVisitor visitor, Feature feature)
-    {
-        base.Accept(visitor, feature);
-
-        Pattern?.Accept(feature);
-    }
-
     public override Style Clone()
     {
         return new SpriteFillStyle
@@ -16,14 +9,14 @@ public class SpriteFillStyle : ResourceFillStyle
             MaxZoom = MaxZoom,
             MinZoom = MinZoom,
             ZoomUnit = ZoomUnit,
-            Filter = Filter?.Clone(),
+            Filter = Filter,
             Antialias = Antialias,
-            Opacity = Opacity?.Clone(),
-            Pattern = Pattern?.Clone(),
-            Color = Color?.Clone(),
-            Translate = Translate?.Clone(),
-            TranslateAnchor = TranslateAnchor?.Clone(),
-            Uri = Uri?.Clone()
+            Opacity = Opacity,
+            Pattern = Pattern,
+            Color = Color,
+            Translate = Translate,
+            TranslateAnchor = TranslateAnchor,
+            Uri = Uri
         };
     }
 }

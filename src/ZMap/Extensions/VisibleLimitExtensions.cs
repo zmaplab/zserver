@@ -11,6 +11,9 @@ public static class VisibleLimitExtensions
     public static bool IsVisible(this IVisibleLimit limit, Zoom zoom)
     {
         // 单位一定要相同
+        ArgumentNullException.ThrowIfNull(limit);
+        if (limit.MinZoom <= 0 && limit.MaxZoom <= 0)
+            return true;
         return limit.ZoomUnit == zoom.Units && IsVisible(zoom.Value, limit.MinZoom, limit.MaxZoom);
     }
 
@@ -21,6 +24,6 @@ public static class VisibleLimitExtensions
             return true;
         }
 
-        return min <= zoom && zoom < max;
+        return (min <= 0 || min <= zoom) && (max <= 0 || zoom < max);
     }
 }

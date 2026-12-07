@@ -2,7 +2,15 @@ namespace ZMap.Style;
 
 public class StyleGroup : IVisibleLimit
 {
-    public CSharpExpressionV2<bool?> Filter { get; set; }
+    /// <summary>SLD NamedLayer 的原始名称；非 SLD 规则为空。</summary>
+    public string SldLayerName { get; set; }
+    /// <summary>是否仅在同一规则集合中没有普通规则命中时生效。</summary>
+    public bool IsElseRule { get; set; }
+
+    /// <summary>Else 规则所属的规则集合；空值表示默认集合。</summary>
+    public object RuleScope { get; set; }
+
+    public StyleValue<bool?> Filter { get; set; }
 
     /// <summary>
     /// 样式组名称
@@ -38,12 +46,15 @@ public class StyleGroup : IVisibleLimit
     {
         var styleGroup = new StyleGroup
         {
-            Filter = Filter?.Clone(),
+            Filter = Filter,
             Name = Name,
             Description = Description,
             MinZoom = MinZoom,
             MaxZoom = MaxZoom,
-            ZoomUnit = ZoomUnit
+            ZoomUnit = ZoomUnit,
+            IsElseRule = IsElseRule,
+            RuleScope = RuleScope,
+            SldLayerName = SldLayerName
         };
 
         foreach (var style in Styles)
@@ -55,44 +66,23 @@ public class StyleGroup : IVisibleLimit
     }
 
     /// <summary>
-    /// 使用指定 Feature 求值并访问样式组中的样式。
+    /// 判断当前 Feature 是否满足样式组过滤条件。
     /// </summary>
-    /// <param name="visitor">样式访问器。</param>
-    /// <param name="feature">参与表达式求值的 Feature。</param>
-    public void Accept(IZMapStyleVisitor visitor, Feature feature)
+    /// <param name="feature">待判断的 Feature。</param>
+    /// <returns>过滤条件未配置或结果不是 false 时返回 true。</returns>
+    public bool Matches(ExpressionContext context)
     {
-        if (Styles == null)
-        {
-            return;
-        }
-
-        Filter?.Accept(feature);
-        if (Filter?.Value == false)
-        {
-            return;
-        }
-
-        foreach (var style in Styles)
-        {
-            style.Accept(visitor, feature);
-        }
+        return Filter?.Evaluate(context) != false;
     }
 
     /// <summary>
-    /// 清理样式组及其样式本次 Feature 求值产生的状态。
+    /// 使用 Feature 判断样式组是否匹配。
     /// </summary>
-    public void Clean()
+    /// <param name="feature">待判断的空间要素。</param>
+    /// <returns>样式组过滤条件是否匹配。</returns>
+    public bool Matches(Feature feature)
     {
-        Filter?.Clean();
-
-        if (Styles == null)
-        {
-            return;
-        }
-
-        foreach (var style in Styles)
-        {
-            style?.Clean();
-        }
+        return Matches(new ExpressionContext(feature));
     }
+
 }

@@ -9,7 +9,8 @@ namespace ZMap.Renderer.SkiaSharp;
 
 public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanvas>
 {
-    public override void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height)
+    public override void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height,
+        ExpressionContext context)
     {
         if (style.Label == null)
         {
@@ -25,7 +26,7 @@ public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanva
         //     return;
         // }
 
-        var text = style.Label.Value;
+        var text = style.Label.Evaluate(context);
 
         // if (string.IsNullOrWhiteSpace(_style.Property.Body))
         // {
@@ -42,12 +43,21 @@ public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanva
             return;
         }
 
-        var transform = style.Transform.Value;
-        var offset = style.Offset.Value;
+        var transform = style.Transform?.Evaluate(context, TextTransform.None) ?? TextTransform.None;
+        var offset = style.Offset?.Evaluate(context);
+        var translate = style.Translate?.Evaluate(context);
+        if ((translate != null && Array.Exists(translate, x => x != 0)) ||
+            (style.Radius?.Evaluate(context) ?? 0) != 0 ||
+            !string.IsNullOrEmpty(style.RadiusColor?.Evaluate(context)) ||
+            style.RadiusOpacity?.Evaluate(context) != null ||
+            !string.IsNullOrEmpty(style.Weight?.Evaluate(context)) ||
+            !string.IsNullOrEmpty(style.Style?.Evaluate(context)))
+            throw new NotSupportedException("Text translation, radius, weight and style are not supported.");
 
         switch (transform)
         {
             case TextTransform.Lowercase:
+                text = text.ToLowerInvariant();
                 break;
             case TextTransform.Uppercase:
                 text = text.ToUpperInvariant();
@@ -72,9 +82,9 @@ public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanva
             offsetY += offset.ElementAtOrDefault(1);
         }
 
-        using var paint = CreatePaint();
-        using var font = CreateFont();
-        var backgroundColor = style.BackgroundColor.Value;
+        using var paint = CreatePaint(context);
+        using var font = CreateFont(context);
+        var backgroundColor = style.BackgroundColor?.Evaluate(context);
         if (!string.IsNullOrWhiteSpace(backgroundColor))
         {
             font.MeasureText(text, out var rect, paint);
@@ -82,20 +92,21 @@ public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanva
             using var textPath = font.GetTextPath(text, point);
             // Create a new path for the outlines of the path
             using var outlinePath = new SKPath();
-            using var backgroundPaint = CreateBackgroundPaint(backgroundColor);
+            using var backgroundPaint = CreateBackgroundPaint(backgroundColor, context);
             backgroundPaint.GetFillPath(textPath, outlinePath);
             graphics.DrawPath(outlinePath, backgroundPaint);
         }
 
-        var align = Enum.TryParse<SKTextAlign>(style.Align?.Value, out var a)
-            ? a
-            : SKTextAlign.Center;
+        var alignValue = style.Align?.Evaluate(context);
+        if (!string.IsNullOrEmpty(alignValue) && !Enum.TryParse<SKTextAlign>(alignValue, true, out _))
+            throw new NotSupportedException($"Unsupported text alignment '{alignValue}'.");
+        var align = Enum.TryParse<SKTextAlign>(alignValue, true, out var a) ? a : SKTextAlign.Center;
         graphics.DrawText(text, offsetX, offsetY, align, font, paint);
     }
 
-    private SKPaint CreateBackgroundPaint(string color)
+    private SKPaint CreateBackgroundPaint(string color, ExpressionContext context)
     {
-        var size = style.OutlineSize.Value ?? 2;
+        var size = style.OutlineSize?.Evaluate(context, 2) ?? 2;
         if (size <= 0)
         {
             size = 3;
@@ -106,35 +117,33 @@ public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanva
             Style = SKPaintStyle.StrokeAndFill,
             StrokeWidth = size,
             IsAntialias = true,
-            Color = ColorUtility.GetColor(color)
+            Color = ColorUtility.GetColor(color, style.BackgroundOpacity?.Evaluate(context, 1) ?? 1)
         };
     }
 
-    protected override SKPaint CreatePaint()
+    protected override SKPaint CreatePaint(ExpressionContext context)
     {
         // TODO: 暂时只取第一个字体
 
-        var color = style.Color?.Value;
+        var color = style.Color?.Evaluate(context, "#000000") ?? "#000000";
 
         var paint = new SKPaint
         {
             Style = SKPaintStyle.Fill,
             IsAntialias = true,
-            Color = ColorUtility.GetColor(color),
+            Color = ColorUtility.GetColor(color, style.Opacity?.Evaluate(context, 1) ?? 1),
         };
 
         return paint;
     }
 
-    protected override SKFont CreateFont()
+    protected override SKFont CreateFont(ExpressionContext context)
     {
-        var fontFamily = style.Font.Value.ElementAtOrDefault(0);
-        var size = style.Size.Value ?? 14;
-        var rotate = style.Rotate.Value ?? 0;
-
+        var fontFamily = style.Font?.Evaluate(context)?.ElementAtOrDefault(0);
+        var size = style.Size?.Evaluate(context, 14) ?? 14;
         var font = FontUtility.Get(fontFamily).ToFont();
         font.Size = size;
-        font.SkewX = rotate;
+        font.SkewX = style.Rotate?.Evaluate(context, 0) ?? 0;
         return font;
     }
 }

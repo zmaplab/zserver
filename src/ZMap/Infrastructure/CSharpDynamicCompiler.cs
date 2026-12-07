@@ -6,8 +6,9 @@ public abstract class CSharpDynamicCompiler
 {
     private static CSharpDynamicCompiler _instance;
 
-    // protected abstract Func<Feature, dynamic> BuildFunc(string script);
-    protected abstract Func<Feature, T> BuildFunc<T>(string script);
+    protected abstract Func<ExpressionContext, T> BuildFunc<T>(string script);
+
+    protected abstract Func<Feature, T> BuildFeatureFunc<T>(string script);
 
     protected abstract void Initialize();
 
@@ -60,8 +61,25 @@ public abstract class CSharpDynamicCompiler
     //         _ => _instance.BuildFunc<T>(expression));
     // }
 
+    public static Func<ExpressionContext, T> GetOrCreateContextFuncWithoutCache<T>(string expression)
+    {
+        var compiler = Volatile.Read(ref _instance)
+            ?? throw new InvalidOperationException("C# dynamic compiler has not been initialized.");
+        return compiler.BuildFunc<T>(expression)
+            ?? throw new InvalidOperationException("C# dynamic compiler returned no evaluator.");
+    }
+
+    /// <summary>
+    /// 编译只接收 Feature 的兼容入口。
+    /// </summary>
+    /// <typeparam name="T">表达式结果类型。</typeparam>
+    /// <param name="expression">C# 表达式正文。</param>
+    /// <returns>接收 Feature 的求值函数。</returns>
     public static Func<Feature, T> GetOrCreateFuncWithoutCache<T>(string expression)
     {
-        return Volatile.Read(ref _instance)?.BuildFunc<T>(expression);
+        var compiler = Volatile.Read(ref _instance)
+            ?? throw new InvalidOperationException("C# dynamic compiler has not been initialized.");
+        return compiler.BuildFeatureFunc<T>(expression)
+            ?? throw new InvalidOperationException("C# dynamic compiler returned no evaluator.");
     }
 }

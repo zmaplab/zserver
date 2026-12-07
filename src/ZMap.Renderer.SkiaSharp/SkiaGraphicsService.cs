@@ -50,6 +50,12 @@ public class SkiaGraphicsService : IGraphicsService
 
     public void Render(Envelope extent, Envelope geometry, ImageData image, RasterStyle style)
     {
+        Render(extent, geometry, image, style, new ExpressionContext());
+    }
+
+    /// <inheritdoc />
+    public void Render(Envelope extent, Envelope geometry, ImageData image, RasterStyle style, ExpressionContext context)
+    {
         if (image == null || image.IsEmpty)
         {
             return;
@@ -57,16 +63,28 @@ public class SkiaGraphicsService : IGraphicsService
 
         if (Create(style) is IRasterRender<SKCanvas> renderer)
         {
-            renderer.Render(_canvas, geometry, extent, Width, Height, image);
+            renderer.Render(_canvas, geometry, extent, Width, Height, image, context);
         }
     }
 
-    public void Render(Envelope extent, Geometry geometry, VectorStyle style)
+    public void Render(Envelope extent, Geometry geometry, VectorStyle style, ExpressionContext context)
     {
         if (Create(style) is IVectorRenderer<SKCanvas> renderer)
         {
-            renderer.Render(_canvas, geometry, extent, Width, Height);
+            renderer.Render(_canvas, geometry, extent, Width, Height, context);
         }
+    }
+
+    /// <summary>
+    /// 使用 Feature 渲染矢量数据的兼容入口。
+    /// </summary>
+    /// <param name="extent">渲染范围。</param>
+    /// <param name="geometry">待渲染几何对象。</param>
+    /// <param name="style">矢量样式。</param>
+    /// <param name="feature">当前空间要素。</param>
+    public void Render(Envelope extent, Geometry geometry, VectorStyle style, Feature feature)
+    {
+        Render(extent, geometry, style, new ExpressionContext(feature));
     }
 
     public void Dispose()

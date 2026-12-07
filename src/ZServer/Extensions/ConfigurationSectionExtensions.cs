@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Linq;
 using Newtonsoft.Json.Linq;
 using ZMap.Style;
 
@@ -55,14 +54,13 @@ public static class ConfigurationSectionExtensions
     //     return CSharpExpression<T>.New(default);
     // }
 
-    public static CSharpExpressionV2<T> GetExpressionV2<T>(this JToken section, string name)
+    public static StyleValue<T> GetExpressionV2<T>(this JToken section, string name)
     {
         var targetSection = section[name];
         return targetSection switch
         {
-            null => CSharpExpressionV2.Create<T>("{{ default }}"),
-            JValue v => CSharpExpressionV2.Create<T>(v.ToObject<string>() ?? "{{ default }}"),
-            JArray array => CreateArrayExpression<T>(array),
+            null => null,
+            JValue or JArray => StyleValueFactory.FromToken<T>(targetSection),
             _ => throw new ArgumentException(
                 "Invalid expression name: " + name + ", value: " + targetSection)
         };
@@ -78,37 +76,6 @@ public static class ConfigurationSectionExtensions
         // }
         //
         // return CSharpExpression<T>.New(default);
-    }
-
-    private static CSharpExpressionV2<T> CreateArrayExpression<T>(JArray array)
-    {
-        var type = typeof(T);
-        if (type.IsArray)
-        {
-            if (type.FullName == "System.String[]")
-            {
-                return CSharpExpressionV2.Create<T>($$"""
-                                                      new {{type.FullName}} { {{string.Join(',', array.Select(x => $"\"{x}\""))}} }
-                                                      """);
-            }
-
-            return CSharpExpressionV2.Create<T>($$"""
-                                                   new {{type.FullName}} { {{string.Join(',', array)}} }
-                                                  """);
-        }
-
-        if (type.IsGenericType)
-        {
-            if (type.GenericTypeArguments.Length == 1 && type.GenericTypeArguments[0] == typeof(string))
-            {
-                return CSharpExpressionV2.Create<T>(
-                    $$"""
-                        new System.Collections.Generic.List<System.String> { {{string.Join(',', array.Select(x => $"\"{x}\""))}} }
-                      """);
-            }
-        }
-
-        throw new ArgumentException($"不支持的数据类型 {type.FullName}");
     }
 
     // public static CSharpExpression<bool?> GetFilterExpression(this IConfigurationSection section)
@@ -142,22 +109,30 @@ public static class ConfigurationSectionExtensions
     //         : CSharpExpression<bool?>.New(null, string.IsNullOrEmpty(expression) ? null : expression);
     // }
 
-    public static CSharpExpressionV2<bool?> GetFilterExpressionV2(this JObject section)
+    public static StyleValue<bool?> GetFilterExpressionV2(this JObject section)
     {
-        var filterToken = section["filter"] as JValue;
-        if (filterToken == null || filterToken.Value == null)
+        ArgumentNullException.ThrowIfNull(section);
+        var token = section["filter"];
+        if (token == null || token.Type == JTokenType.Null)
         {
             // 未配置过滤器则默认为 true
-            return CSharpExpressionV2.Create<bool?>("true");
+            return StyleValueFactory.Constant<bool?>(true);
         }
+
+        if (token is not JValue filterToken)
+            throw new ArgumentException($"Invalid filter: {token}");
 
         if (filterToken.Value is bool value)
         {
-            return CSharpExpressionV2.Create<bool?>(value ? "true" : "false");
+            return StyleValueFactory.Constant<bool?>(value);
         }
 
         var expression = filterToken.Value.ToString();
-        return CSharpExpressionV2.Create<bool?>(expression);
+        if (string.IsNullOrWhiteSpace(expression))
+            throw new ArgumentException("A configured filter cannot be empty.");
+        return bool.TryParse(expression, out var result)
+            ? StyleValueFactory.Constant<bool?>(result)
+            : StyleValueFactory.FromScript<bool?>(expression);
     }
 
     // public static T GetOrDefault<T>(this IConfigurationSection section, string name)

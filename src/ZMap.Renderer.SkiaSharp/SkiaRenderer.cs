@@ -4,14 +4,15 @@ using NetTopologySuite.Geometries;
 using SkiaSharp;
 using ZMap.Infrastructure;
 using ZMap.Renderer.SkiaSharp.Utilities;
+using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
 public abstract class SkiaRenderer
 {
-    protected abstract SKPaint CreatePaint();
+    protected abstract SKPaint CreatePaint(ExpressionContext context);
 
-    protected virtual SKFont CreateFont()
+    protected virtual SKFont CreateFont(ExpressionContext context)
     {
         return FontUtility.DefaultFont;
     }
@@ -36,9 +37,16 @@ public abstract class SkiaRenderer
         return paint;
     }
 
-    public virtual void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height)
+    public void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height,
+        Feature feature)
     {
-        using var paint = CreatePaint();
+        Render(graphics, geometry, extent, width, height, new ExpressionContext(feature));
+    }
+
+    public virtual void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height,
+        ExpressionContext context)
+    {
+        using var paint = CreatePaint(context);
         if (paint != null)
         {
             Draw(graphics, paint, geometry, extent, width, height);

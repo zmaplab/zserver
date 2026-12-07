@@ -15,7 +15,7 @@ public class StyleGroupTests
     private static readonly Geometry Geom = new Point(1, 1);
 
     /// <summary>
-    /// 验证组级 Filter 为 false 时不会访问子样式。
+    /// 验证组级 Filter 为 false 时不会匹配样式组。
     /// </summary>
     [Fact]
     public void AcceptSkipsStylesWhenGroupFilterIsFalse()
@@ -27,10 +27,9 @@ public class StyleGroupTests
             Styles = [style]
         };
 
-        group.Accept(new ZMapStyleVisitor(), CreateFeature("red"));
-
-        Assert.Null(style.Color.Value);
-        Assert.False(group.Filter.Value);
+        var feature = CreateFeature("red");
+        Assert.False(group.Matches(feature));
+        Assert.False(group.Filter.Evaluate(feature));
     }
 
     /// <summary>
@@ -46,8 +45,9 @@ public class StyleGroupTests
             Styles = [trueFilterStyle]
         };
 
-        trueFilterGroup.Accept(new ZMapStyleVisitor(), CreateFeature("red"));
-        Assert.Equal("red", trueFilterStyle.Color.Value);
+        var redFeature = CreateFeature("red");
+        Assert.True(trueFilterGroup.Matches(redFeature));
+        Assert.Equal("red", trueFilterStyle.Color.Evaluate(redFeature));
 
         var missingFilterStyle = CreateStyle();
         var missingFilterGroup = new StyleGroup
@@ -55,31 +55,22 @@ public class StyleGroupTests
             Styles = [missingFilterStyle]
         };
 
-        missingFilterGroup.Accept(new ZMapStyleVisitor(), CreateFeature("blue"));
-        Assert.Equal("blue", missingFilterStyle.Color.Value);
+        var blueFeature = CreateFeature("blue");
+        Assert.True(missingFilterGroup.Matches(blueFeature));
+        Assert.Equal("blue", missingFilterStyle.Color.Evaluate(blueFeature));
     }
 
     /// <summary>
-    /// 验证同一个样式组清理后可以安全处理下一个 Feature。
+    /// 验证无状态表达式可以直接处理连续 Feature。
     /// </summary>
     [Fact]
-    public void CleanAllowsOneStyleGroupToBeReusedAcrossFeatures()
+    public void StatelessExpressionHandlesMultipleFeatures()
     {
         var style = CreateStyle();
         var group = new StyleGroup { Styles = [style] };
 
-        group.Accept(new ZMapStyleVisitor(), CreateFeature("red"));
-        Assert.Equal("red", style.Color.Value);
-
-        group.Clean();
-
-        Assert.Null(style.Color.Value);
-        group.Accept(new ZMapStyleVisitor(), CreateFeature("blue"));
-        Assert.Equal("blue", style.Color.Value);
-
-        group.Clean();
-
-        Assert.Null(style.Color.Value);
+        Assert.Equal("red", style.Color.Evaluate(CreateFeature("red")));
+        Assert.Equal("blue", style.Color.Evaluate(CreateFeature("blue")));
     }
 
     /// <summary>
@@ -96,40 +87,32 @@ public class StyleGroupTests
         foreach (var color in new[] { "red", "blue", "green" })
         {
             var baselineGroup = template.Clone();
-            baselineGroup.Accept(new ZMapStyleVisitor(), CreateFeature(color));
-            baselineValues.Add(((FillStyle)baselineGroup.Styles[0]).Color.Value);
-
-            reusedGroup.Accept(new ZMapStyleVisitor(), CreateFeature(color));
-            reusedValues.Add(((FillStyle)reusedGroup.Styles[0]).Color.Value);
-            reusedGroup.Clean();
+            baselineValues.Add(((FillStyle)baselineGroup.Styles[0]).Color.Evaluate(CreateFeature(color)));
+            reusedValues.Add(((FillStyle)reusedGroup.Styles[0]).Color.Evaluate(CreateFeature(color)));
         }
 
         Assert.Equal(baselineValues, reusedValues);
     }
 
     /// <summary>
-    /// 验证渲染异常后执行清理可以移除已求值状态。
+    /// 验证渲染异常不会污染样式定义。
     /// </summary>
     [Fact]
-    public void CleanRestoresStateWhenRenderingFails()
+    public void RenderingFailureDoesNotMutateStyle()
     {
         var style = CreateStyle();
         var group = new StyleGroup { Styles = [style] };
 
         try
         {
-            group.Accept(new ZMapStyleVisitor(), CreateFeature("red"));
+            _ = style.Color.Evaluate(CreateFeature("red"));
             throw new InvalidOperationException("模拟渲染失败");
         }
         catch (InvalidOperationException)
         {
         }
-        finally
-        {
-            group.Clean();
-        }
 
-        Assert.Null(style.Color.Value);
+        Assert.Equal("blue", style.Color.Evaluate(CreateFeature("blue")));
     }
 
     private static FillStyle CreateStyle()

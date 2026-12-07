@@ -1,134 +1,96 @@
 namespace ZMap.Style;
 
-public partial class CSharpExpressionV2
+/// <summary>
+/// 兼容旧 SLD 表达式构建代码的 C# 表达式入口。
+/// </summary>
+public abstract partial class CSharpExpressionV2
 {
-    private static readonly ConcurrentDictionary<string, dynamic> FuncCache = new();
-    private const string CodeTemplate = @"^\s*\{\{|\}\}\s*$";
-
-// #if DEBUG
-//     public string Script { get; protected set; }
-// #endif
-
-    public static CSharpExpressionV2<T> Create<T>(string script)
-    {
-        if (string.IsNullOrEmpty(script))
-        {
-            return new CSharpExpressionV2<T>(null);
-        }
-
-        var type = typeof(T);
-        var typeName = type.FullName;
-        if (typeName == null)
-        {
-            return new CSharpExpressionV2<T>(null);
-        }
-
-        var func = FuncCache.GetOrAdd($"{script.GetHashCode()}:{typeName.GetHashCode()}",
-            _ =>
-            {
-                var regex = CodeTemplateRegex();
-                // C# 表达式
-                if (regex.IsMatch(script))
-                {
-                    var body = regex.Replace(script, "");
-                    return CSharpDynamicCompiler.GetOrCreateFuncWithoutCache<T>(body);
-                }
-                else
-                {
-                    string body;
-                    if (type == typeof(string))
-                    {
-                        body = $$"""
-                                 "{{script}}"
-                                 """;
-                    }
-                    else if (type.IsEnum)
-                    {
-                        body = $$"""
-                                 ({{type.FullName}})(Enum.TryParse(typeof({{type.FullName}}), "{{script}}", out var v) ? v : default)
-                                 """;
-                    }
-                    else
-                    {
-                        body = script;
-                    }
-
-                    return CSharpDynamicCompiler.GetOrCreateFuncWithoutCache<T>(body);
-                }
-            });
-        return new CSharpExpressionV2<T>(func)
-        {
-// #if DEBUG
-//             Script = script
-// #endif
-        };
-    }
-
-    [GeneratedRegex(CodeTemplate)]
-    private static partial Regex CodeTemplateRegex();
-
-    public string FuncName { get; protected init; }
-
-    public virtual CSharpExpressionV2 Clone()
-    {
-        throw new NotImplementedException();
-    }
+    private static readonly Regex TemplateRegex = new(@"^\s*\{\{(?<body>.*)\}\}\s*$",
+        RegexOptions.Compiled | RegexOptions.Singleline);
 
     /// <summary>
-    /// 清理本次 Feature 求值产生的状态。
+    /// 编译旧格式的 C# 表达式。
     /// </summary>
-    public virtual void Clean()
+    /// <typeparam name="T">表达式结果类型。</typeparam>
+    /// <param name="script">表达式或模板字符串。</param>
+    /// <returns>兼容旧调用方的编译样式属性。</returns>
+    public static CSharpExpressionV2<T> Create<T>(string script)
     {
+        if (string.IsNullOrWhiteSpace(script))
+        {
+            return new CSharpExpressionV2<T>(null);
+        }
+
+        var body = TemplateRegex.Match(script) is { Success: true } match
+            ? match.Groups["body"].Value.Trim()
+            : CreateLegacyLiteralBody<T>(script);
+        var compiled = CSharpExpressionCompiler.CompileFeature<T>(body);
+        return CSharpExpressionV2<T>.FromCompiled(compiled.Evaluator, compiled.FuncName);
+    }
+
+    private static string CreateLegacyLiteralBody<T>(string script)
+    {
+        var type = typeof(T);
+        if (type == typeof(string))
+        {
+            return $"\"{script.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
+        }
+
+        if (type.IsEnum)
+        {
+            return $$"""
+                     ({{type.FullName}})(Enum.TryParse(typeof({{type.FullName}}), "{{script}}", out var v) ? v : default)
+                     """;
+        }
+
+        return script;
     }
 }
 
-public class CSharpExpressionV2<T> : CSharpExpressionV2
+/// <summary>
+/// 兼容旧代码的编译样式属性类型。新代码应使用 StyleValue&lt;T&gt;。
+/// </summary>
+/// <typeparam name="T">表达式结果类型。</typeparam>
+public sealed class CSharpExpressionV2<T> : StyleValue<T>
 {
-    private readonly Func<Feature, T> _func;
-
-    public CSharpExpressionV2(Func<Feature, T> func)
-    {
-        _func = func;
-        if (_func != null)
-        {
-            FuncName = $"{_func.Method.ReflectedType?.FullName}.{_func.Method.Name}";
-        }
-    }
-
-    public T Value { get; private set; }
-
-    // label: 1
-    // label: "1"
-    // label: "return feature[\"name\"] as string;"
-
-    public void Accept(Feature feature, T defaultValue = default)
-    {
-        if (_func == null)
-        {
-            Value = defaultValue;
-            return;
-        }
-
-        var value = _func.Invoke(feature);
-        Value = value == null ? defaultValue : value;
-    }
+    private readonly Func<ExpressionContext, T> _evaluator;
 
     /// <summary>
-    /// 清理表达式当前保存的求值结果，避免结果被下一个 Feature 复用。
+    /// 创建接收 Feature 的兼容表达式。
     /// </summary>
-    public override void Clean()
+    /// <param name="evaluator">无状态求值函数。</param>
+    public CSharpExpressionV2(Func<Feature, T> evaluator)
     {
-        Value = default;
+        _evaluator = evaluator == null
+            ? null
+            : context => evaluator(context?.Feature);
+        FuncName = evaluator == null
+            ? null
+            : $"{evaluator.Method.ReflectedType?.FullName}.{evaluator.Method.Name}";
     }
 
-    public override CSharpExpressionV2<T> Clone()
+    private CSharpExpressionV2(Func<ExpressionContext, T> evaluator, string funcName)
     {
-        return new CSharpExpressionV2<T>(_func)
+        _evaluator = evaluator;
+        FuncName = funcName;
+    }
+
+    internal static CSharpExpressionV2<T> FromCompiled(
+        Func<ExpressionContext, T> evaluator, string funcName)
+    {
+        return new CSharpExpressionV2<T>(evaluator, funcName);
+    }
+
+    /// <inheritdoc />
+    protected override bool TryEvaluate(ExpressionContext context, out T value)
+    {
+        if (_evaluator == null || context == null)
         {
-// #if DEBUG
-//             Script = Script
-//
-// #endif
-        };
+            value = default;
+            return false;
+        }
+
+        value = _evaluator(context);
+        return true;
     }
 }

@@ -29,7 +29,8 @@ public class SymbolRenderer(SymbolStyle style) : SkiaRenderer, ISymbolRenderer<S
         canvas.DrawRect(0, 0, DefaultImage.Width, DefaultImage.Height, paint);
     }
 
-    public override void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height)
+    public override void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height,
+        ExpressionContext context)
     {
         //   *---    top     ---*
         //   |                  |
@@ -47,7 +48,7 @@ public class SymbolRenderer(SymbolStyle style) : SkiaRenderer, ISymbolRenderer<S
         //     return;
         // }
 
-        var half = (style.Size.Value ?? 14) / 2;
+        var half = (style.Size?.Evaluate(context, 14) ?? 14) / 2;
 
         var centroidPoint = CoordinateTransformUtility.WordToExtent(extent,
             width, height, centroid);
@@ -85,24 +86,24 @@ public class SymbolRenderer(SymbolStyle style) : SkiaRenderer, ISymbolRenderer<S
 
         var rect = new SKRect(left, top, right, bottom);
 
-        using var lease = AcquireImage();
+        var uri = style.Uri?.Evaluate(context);
+        using var lease = AcquireImage(uri);
         using var paint = new SKPaint();
         graphics.DrawBitmap(lease?.Resource ?? DefaultImage, rect, paint);
     }
 
-    private ResourceCache<string, SKBitmap>.ResourceLease<SKBitmap> AcquireImage()
+    private ResourceCache<string, SKBitmap>.ResourceLease<SKBitmap> AcquireImage(string uri)
     {
-        var uri = style.Uri.Value;
         if (string.IsNullOrEmpty(uri) || !Uri.TryCreate(uri, UriKind.Absolute, out var u))
         {
-            Logger.Value.LogDebug("Invalid image uri: {Uri}", uri);
-            return null;
+            if (string.IsNullOrEmpty(uri))
+                return null;
+            throw new InvalidOperationException($"Invalid image URI '{uri}'.");
         }
 
         if (u.Scheme != Uri.UriSchemeFile)
         {
-            Logger.Value.LogDebug("Unsupported image uri scheme: {Scheme}", u.Scheme);
-            return null;
+            throw new NotSupportedException($"Unsupported image URI scheme '{u.Scheme}'.");
         }
 
         try
@@ -121,14 +122,13 @@ public class SymbolRenderer(SymbolStyle style) : SkiaRenderer, ISymbolRenderer<S
         }
         catch (Exception ex) when (ex is InvalidImageException or IOException or UnauthorizedAccessException)
         {
-            Logger.Value.LogDebug(ex, "Unable to load symbol image: {Uri}", uri);
-            return null;
+            throw new InvalidOperationException($"Unable to load symbol image '{uri}'.", ex);
         }
     }
 
     private sealed class InvalidImageException : Exception;
 
-    protected override SKPaint CreatePaint()
+    protected override SKPaint CreatePaint(ExpressionContext context)
     {
         return null;
     }

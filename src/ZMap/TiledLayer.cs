@@ -15,6 +15,12 @@ public partial class Layer
             return;
         }
 
+        var context = new ExpressionContext(
+            zoom: zoom.Units == ZoomUnits.Matrix ? zoom.Value : null,
+            scale: zoom.Units == ZoomUnits.Scale ? zoom.Value : null);
+        var hasConfiguredStyles = _configuredStyles != null || StyleGroups is { Count: > 0 };
+        var rules = hasConfiguredStyles
+            ? DefaultStyleSheet.MatchRules(context, zoom) : null;
         var level = gridArea.Level;
         for (var x = gridArea.MinX; x <= gridArea.MaxX; x++)
         {
@@ -34,18 +40,13 @@ public partial class Layer
                 var tileEnvelope = tiledSource.GridSet.GetEnvelope(level, x, y);
                 var area = tileEnvelope.Extent.Transform(tiledSource.CoordinateSystem,
                     CoordinateReferenceSystem.Get(viewportSrid));
-                if (StyleGroups is { Count: > 0 })
+                if (hasConfiguredStyles)
                 {
-                    foreach (var styleGroup in StyleGroups)
+                    foreach (var styleGroup in rules)
                     {
-                        if (!styleGroup.IsVisible(zoom))
-                        {
-                            continue;
-                        }
-
                         foreach (var style in styleGroup.Styles)
                         {
-                            if (!style.IsVisible(zoom) || style is not RasterStyle rasterStyle)
+                            if (!style.IsVisible(zoom) || style is not RasterStyle rasterStyle || !style.Matches(context))
                             {
                                 continue;
                             }
@@ -53,7 +54,7 @@ public partial class Layer
                             image ??= await tiledSource.GetImageAsync(level, x, y);
                             if (image != null)
                             {
-                                graphicsService.Render(viewportExtent, area, image, rasterStyle);
+                                graphicsService.Render(viewportExtent, area, image, rasterStyle, context);
                             }
                         }
                     }
@@ -67,7 +68,7 @@ public partial class Layer
 
                     // var stopwatch = Stopwatch.StartNew();
                     // stopwatch.Start();
-                    graphicsService.Render(viewportExtent, area, image, new RasterStyle());
+                    graphicsService.Render(viewportExtent, area, image, new RasterStyle(), context);
                     // stopwatch.Stop();
                     // Logger.LogDebug(
                     //     "Render tile {TileRow} {TileCol} {TileMatrix}: {ElapsedMilliseconds}ms", x,

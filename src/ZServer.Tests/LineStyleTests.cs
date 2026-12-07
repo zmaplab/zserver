@@ -21,11 +21,9 @@ public class LineStyleTests : BaseTests
             Width = CSharpExpressionV2.Create<int?>("2"),
             Color = CSharpExpressionV2.Create<string>("#3ed53e"),
             LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Translate = CSharpExpressionV2.Create<double[]>("new double[] { 1, 1 }"),
             DashArray = CSharpExpressionV2.Create<float[]>("default"),
             DashOffset = CSharpExpressionV2.Create<float?>("0"),
             LineCap = CSharpExpressionV2.Create<string>("Round"),
-            GapWidth = CSharpExpressionV2.Create<int?>("10"),
             Offset = CSharpExpressionV2.Create<int?>("0"),
             Blur = CSharpExpressionV2.Create<int?>("0"),
             Gradient = CSharpExpressionV2.Create<int?>("0")
@@ -38,7 +36,7 @@ public class LineStyleTests : BaseTests
 
         foreach (var feature in data)
         {
-            graphicsService.Render(Extent, feature.Geometry, style);
+                graphicsService.Render(Extent, feature.Geometry, style, feature);
         }
 
         var stream = graphicsService.GetImage("image/png");
@@ -59,9 +57,7 @@ public class LineStyleTests : BaseTests
             LineJoin = CSharpExpressionV2.Create<string>("Round"),
             DashArray = CSharpExpressionV2.Create<float[]>("default"),
             DashOffset = CSharpExpressionV2.Create<float?>("0"),
-            Translate = CSharpExpressionV2.Create<double[]>("new double[] { 1, 1 }"),
             LineCap = CSharpExpressionV2.Create<string>("Round"),
-            GapWidth = CSharpExpressionV2.Create<int?>("10"),
             Offset = CSharpExpressionV2.Create<int?>("0"),
             Blur = CSharpExpressionV2.Create<int?>("0"),
             Gradient = CSharpExpressionV2.Create<int?>("0")
@@ -74,7 +70,7 @@ public class LineStyleTests : BaseTests
 
         foreach (var feature in data)
         {
-            graphicsService.Render(envelope, feature.Geometry, style);
+                graphicsService.Render(envelope, feature.Geometry, style, feature);
         }
 
         var stream = graphicsService.GetImage("image/png");
@@ -95,8 +91,6 @@ public class LineStyleTests : BaseTests
             DashOffset = CSharpExpressionV2.Create<float?>("20"),
             LineCap = CSharpExpressionV2.Create<string>("Round"),
             LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Translate = CSharpExpressionV2.Create<double[]>("new double[] { 1, 1 }"),
-            GapWidth = CSharpExpressionV2.Create<int?>("10"),
             Offset = CSharpExpressionV2.Create<int?>("0"),
             Blur = CSharpExpressionV2.Create<int?>("0"),
             Gradient = CSharpExpressionV2.Create<int?>("0")
@@ -109,7 +103,7 @@ public class LineStyleTests : BaseTests
 
         foreach (var feature in data)
         {
-            graphicsService.Render(Extent, feature.Geometry, style);
+                graphicsService.Render(Extent, feature.Geometry, style, feature);
         }
 
         var stream = graphicsService.GetImage("image/png");
@@ -130,8 +124,6 @@ public class LineStyleTests : BaseTests
             DashOffset = CSharpExpressionV2.Create<float?>("10"),
             LineCap = CSharpExpressionV2.Create<string>("Round"),
             LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Translate = CSharpExpressionV2.Create<double[]>("new double[] { 1, 1 }"),
-            GapWidth = CSharpExpressionV2.Create<int?>("10"),
             Offset = CSharpExpressionV2.Create<int?>("0"),
             Blur = CSharpExpressionV2.Create<int?>("0"),
             Gradient = CSharpExpressionV2.Create<int?>("0")
@@ -144,7 +136,7 @@ public class LineStyleTests : BaseTests
 
         foreach (var feature in data)
         {
-            graphicsService.Render(Extent, feature.Geometry, style);
+                graphicsService.Render(Extent, feature.Geometry, style, feature);
         }
 
         var stream = graphicsService.GetImage("image/png");
