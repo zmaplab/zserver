@@ -64,7 +64,13 @@ public class TokenAuthHandler(IOptionsMonitor<TokenAuthOptions> options, ILogger
 
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         var principal = new ClaimsPrincipal(identity);
-        var ticket = new AuthenticationTicket(principal, Scheme.Name);
+        var properties = new AuthenticationProperties();
+        // 自定义令牌不是 OAuth access_token，但它是本方案已验证的凭据，可安全转发给内部权限服务。
+        properties.StoreTokens(new[]
+        {
+            new AuthenticationToken { Name = "access_token", Value = token }
+        });
+        var ticket = new AuthenticationTicket(principal, properties, Scheme.Name);
         return AuthenticateResult.Success(ticket);
     }
 

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace ZMap.TileGrid;
 
@@ -129,6 +130,9 @@ public static class DefaultGridSets
     {
         return Instances.GetValueOrDefault(name);
     }
+
+    /// <summary>枚举内置网格集，供能力文档等只读场景使用。</summary>
+    public static IReadOnlyCollection<GridSet> All => Instances.Values.ToList();
 
     public static void Add(string name, GridSet gridSet)
     {

@@ -17,7 +17,7 @@ namespace ZServer;
 /// <summary>构建独立拥有资源的配置图，原子发布并按租约计数释放旧版本。</summary>
 public sealed class ConfigurationSnapshots : IDisposable
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly SemaphoreSlim _refresh = new(1, 1);
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly Func<IGridSetStore> _gridFactory;
@@ -98,7 +98,7 @@ public sealed class ConfigurationSnapshots : IDisposable
                 var resources = graph.Own<IResourceGroupStore>(new ResourceGroupStore());
                 var layers = graph.Own<ILayerStore>(new LayerStore(styles, resources, sources, sld));
                 var groups = graph.Own<ILayerGroupStore>(new LayerGroupStore(resources, layers));
-                graph.Own<ILayerQueryService>(new LayerQueryService(groups, layers, styles));
+                graph.Own<ILayerQueryService>(new LayerQueryService(groups, layers));
                 foreach (var store in new IRefresher[] { grids, sources, styles, sld, resources, layers, groups })
                 {
                     cancellationToken.ThrowIfCancellationRequested();

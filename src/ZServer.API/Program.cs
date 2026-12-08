@@ -30,6 +30,7 @@ using ZServer.API.Features;
 using ZServer.API.Filters;
 using ZServer.API.Middlewares;
 using ZServer.API.Permission;
+using ZServer.Permission;
 using ZServer.Silo;
 
 #if !DEBUG
@@ -170,6 +171,7 @@ public class Program
         services.AddHttpClient();
         services.AddHealthChecks();
         services.Configure<PermissionOptions>(builder.Configuration);
+        services.TryAddSingleton<ICallerIdentityAccessor, AspNetCallerIdentityAccessor>();
         services.TryAddSingleton<IPermissionService, PermissionService>();
 
         var apiName = builder.Configuration["ApiName"];

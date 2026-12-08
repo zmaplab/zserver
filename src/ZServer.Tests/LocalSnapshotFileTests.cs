@@ -136,9 +136,9 @@ public class LocalSnapshotFileTests
             using var current = snapshots.Acquire();
             Assert.NotEqual(old.Version, current.Version);
             var oldLayer = Assert.Single((await old.LayerQuery.GetLayersAsync(
-                [new LayerQuery(null, "buildings", null)], "old")).Layers);
+                [new LayerQuery(null, "buildings", null)], new AllowAllPermissionService(), "old")).Layers);
             var newLayer = Assert.Single((await current.LayerQuery.GetLayersAsync(
-                [new LayerQuery(null, "buildings", null)], "new")).Layers);
+                [new LayerQuery(null, "buildings", null)], new AllowAllPermissionService(), "new")).Layers);
             try
             {
                 var oldHeights = await Heights((ShapeFileSource)oldLayer.Source);

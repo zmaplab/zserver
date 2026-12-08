@@ -62,6 +62,8 @@ public static class JwtBearerAuthenticationExtensions
             }
 
             options.Audience = apiName;
+            // 保存原始令牌供权限服务转发；不会写入日志或缓存键。
+            options.SaveToken = true;
             options.Events = new JwtBearerEvents
             {
                 OnAuthenticationFailed = context =>

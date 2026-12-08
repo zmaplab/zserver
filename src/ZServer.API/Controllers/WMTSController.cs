@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Threading.Tasks;
@@ -41,27 +42,56 @@ public class WMTSController(
     /// <param name="tileMatrixSet"></param>
     /// <param name="filter"></param>
     /// <param name="bordered"></param>
+    /// <param name="request">WMTS 操作名称；默认 GetTile，支持 GetCapabilities。</param>
+    /// <param name="version">WMTS 版本；首版输出 1.0.0 能力文档。</param>
     /// <returns></returns>
     [HttpGet]
-    public async Task GetAsync([Required] [FromQuery(Name = "layer"), StringLength(100)] string layers,
+    public async Task GetAsync([FromQuery(Name = "layer"), StringLength(100)] string layers,
         [StringLength(255)] string style,
-        [Required, StringLength(100)] string tileMatrix, [Required] int tileRow, [Required] int tileCol,
-        [StringLength(25)] string format = "image/png",
-        [Required, StringLength(50)] string tileMatrixSet = "EPSG:4326",
+        [StringLength(100)] string tileMatrix,
+        [StringLength(100)] string format = "image/png",
+        [StringLength(50)] string tileMatrixSet = "EPSG:4326",
         [FromQuery(Name = "Z_FILTER"), StringLength(2048)]
-        string filter = null, bool bordered = false)
+        string filter = null, bool bordered = false,
+        [FromQuery(Name = "request"), StringLength(30)] string request = "GetTile",
+        [FromQuery(Name = "VERSION"), StringLength(20)] string version = "1.0.0",
+        int? tileRow = null, int? tileCol = null)
     {
-        var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
+        var callerIdentity = await CallerContext.CaptureAsync(HttpContext);
+        using var caller = CallerContext.Begin(callerIdentity);
+        if (string.Equals(request, "GetCapabilities", StringComparison.OrdinalIgnoreCase))
+        {
+            var capabilitiesGrain = clusterClient.GetGrain<IWMTSGrain>("capabilities");
+            var capabilities = await capabilitiesGrain.GetCapabilitiesAsync(version, format,
+                new Dictionary<string, object>
+                {
+                    { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                    { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
+                });
+            await HttpContext.WriteZServerResponseAsync(capabilities);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(layers) || string.IsNullOrWhiteSpace(tileMatrix) ||
+            string.IsNullOrWhiteSpace(tileMatrixSet) || !tileRow.HasValue || !tileCol.HasValue)
+        {
+            HttpContext.Response.StatusCode = 400;
+            return;
+        }
+
+        var row = tileRow.Value;
+        var col = tileCol.Value;
+        var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, row, col,
             bordered, style);
 
         logger.LogDebug("[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
-            HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, tileCol, tileRow);
+            HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, col, row);
 
         // 同一个 Grid 使用同一个对象进行管理， 保证缓存文件在同一个 Silo 目录下
         var grain = clusterClient.GetGrain<IWMTSGrain>(tuple.IntervalPath);
 
         var result =
-            await grain.GetTileAsync(layers, style, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
+            await grain.GetTileAsync(layers, style, format, tileMatrixSet, tileMatrix, row, col,
                 filter,
                 new Dictionary<string, object>
                 {

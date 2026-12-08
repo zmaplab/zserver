@@ -13,6 +13,21 @@ namespace ZServer.Grains.WMTS;
 // ReSharper disable once InconsistentNaming
 public class WMTSGrain(ConfigurationSnapshots snapshots, IServiceProvider services) : Grain, IWMTSGrain
 {
+    public async ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
+        IDictionary<string, object> arguments)
+    {
+        using var lease = snapshots.Acquire();
+        var wmtsService = ActivatorUtilities.CreateInstance<WmtsService>(services, lease.LayerQuery, lease.GridSets);
+        using var result = await wmtsService.GetCapabilitiesAsync(version, format, arguments);
+        if (!result.IsSuccess())
+        {
+            return ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
+        }
+
+        var bytes = await result.Stream.ToArrayAsync();
+        return ZServerResponseFactory.Ok(bytes, "application/xml");
+    }
+
     public async ValueTask<ZServerResponse> GetTileAsync(string layers, string styles, string format,
         string tileMatrixSet,
         string tileMatrix, int tileRow,

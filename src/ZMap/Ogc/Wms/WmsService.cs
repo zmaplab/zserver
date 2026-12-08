@@ -1,4 +1,5 @@
 ﻿using System.Net.Http;
+using System.Xml.Linq;
 
 namespace ZMap.Ogc.Wms;
 
@@ -8,7 +9,127 @@ public class WmsService(
     IHttpClientFactory httpClientFactory,
     ILayerQueryService layerQueryService)
 {
+    private const string InternalErrorMessage = "The request could not be completed.";
+
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<WmsService>());
+
+    /// <summary>生成仅包含已发布且已授权目标的 WMS 1.1.1 能力文档。</summary>
+    /// <param name="version">请求版本；首版输出 1.1.1 兼容文档。</param>
+    /// <param name="format">请求格式；仅用于诊断。</param>
+    /// <param name="arguments">请求扩展参数。</param>
+    /// <returns>XML 能力文档或协议错误；未授权图层不会出现在文档中。</returns>
+    public async ValueTask<MapResult> GetCapabilitiesAsync(string version, string format,
+        IDictionary<string, object> arguments)
+    {
+        var traceIdentifier = arguments.GetTraceIdentifier();
+        try
+        {
+            var targets = await layerQueryService.GetPublishedTargetsAsync(ServiceType.WMS, traceIdentifier);
+            var authorized = new List<LayerCapability>();
+            foreach (var target in targets)
+            {
+                if (await IsAuthorizedAsync(target, traceIdentifier))
+                {
+                    authorized.Add(target);
+                }
+            }
+
+            var xlink = XNamespace.Get("http://www.w3.org/1999/xlink");
+            var serviceUrl = GetServiceUrl(arguments, "/wms");
+            var document = new XDocument(
+                new XDeclaration("1.0", "utf-8", null),
+                new XElement("WMT_MS_Capabilities",
+                    new XAttribute("version", "1.1.1"),
+                    new XAttribute(XNamespace.Xmlns + "xlink", xlink),
+                    new XElement("Service",
+                        new XElement("Name", "OGC:WMS"),
+                        new XElement("Title", "ZServer"),
+                        new XElement("OnlineResource",
+                            new XAttribute(xlink + "type", "simple"),
+                            new XAttribute(xlink + "href", serviceUrl))),
+                    new XElement("Capability",
+                        new XElement("Request",
+                            new XElement("GetCapabilities",
+                                new XElement("Format", "application/vnd.ogc.wms_xml")),
+                            new XElement("GetMap",
+                                new XElement("Format", "image/png")),
+                            new XElement("GetFeatureInfo",
+                                new XElement("Format", "application/json"))),
+                        new XElement("Exception",
+                            new XElement("Format", "application/vnd.ogc.se_xml")),
+                        new XElement("Layer",
+                            new XElement("Title", "ZServer"),
+                            authorized.Select(CreateCapabilityElement)))));
+            var bytes = Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+                                             document.ToString());
+            return new MapResult(new MemoryStream(bytes), null, null);
+        }
+        catch (Exception exception)
+        {
+            Logger.Value.LogError(exception, "[{TraceIdentifier}] 生成能力文档失败", traceIdentifier);
+            return new MapResult(Stream.Null, "InternalError", "Capabilities generation failed.");
+        }
+    }
+
+    private async ValueTask<bool> IsAuthorizedAsync(LayerCapability target, string traceIdentifier)
+    {
+        try
+        {
+            if (target.Members.Count == 0)
+            {
+                return await permissionService.EnforceAsync("read", target.ResourceId, PolicyEffect.Allow);
+            }
+
+            foreach (var member in target.Members)
+            {
+                if (!await permissionService.EnforceAsync("read", member.ResourceId, PolicyEffect.Allow))
+                {
+                    Logger.Value.LogDebug("[{TraceIdentifier}] 能力文档忽略未完全授权的图层组", traceIdentifier);
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Logger.Value.LogWarning("[{TraceIdentifier}] 能力文档授权失败：{ExceptionType}", traceIdentifier,
+                exception.GetType().Name);
+            return false;
+        }
+    }
+
+    private static XElement CreateCapabilityElement(LayerCapability capability)
+    {
+        var element = new XElement("Layer",
+            new XAttribute("queryable", capability.Queryable ? "1" : "0"),
+            new XElement("Name", capability.RequestName),
+            new XElement("Title", capability.Name));
+        foreach (var srid in capability.Srids)
+        {
+            element.Add(new XElement("SRS", $"EPSG:{srid}"));
+        }
+
+        foreach (var style in capability.StyleIds)
+        {
+            element.Add(new XElement("Style",
+                new XElement("Name", style),
+                new XElement("Title", style)));
+        }
+
+        foreach (var member in capability.Members)
+        {
+            element.Add(CreateCapabilityElement(member));
+        }
+
+        return element;
+    }
+
+    private static string GetServiceUrl(IDictionary<string, object> arguments, string fallback)
+        => arguments != null && arguments.TryGetValue("ServiceUrl", out var value) &&
+           value is string url && !string.IsNullOrWhiteSpace(url)
+            ? url
+            : fallback;
 
     public async ValueTask<MapResult> GetMapAsync(string layers, string styles,
         string srs, string bbox, int width,
@@ -18,7 +139,7 @@ public class WmsService(
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         string displayUrl = null;
-        List<Layer> layerList = null;
+        LayerSelectionResult selection = null;
         try
         {
             var validateResult =
@@ -26,8 +147,8 @@ public class WmsService(
                     zFilter);
             if (!string.IsNullOrEmpty(validateResult.Code))
             {
-                displayUrl = GetMapDisplayUrl(traceIdentifier, layers, srs, bbox, width, height, format, formatOptions,
-                    zFilter);
+                displayUrl = GetMapDisplayUrl(traceIdentifier, layers, srs, bbox, width, height, format,
+                    formatOptions);
                 Logger.Value.LogError("{Url}, arguments error: {Code}, message: {Message}", displayUrl,
                     validateResult.Code,
                     validateResult.Message);
@@ -42,31 +163,23 @@ public class WmsService(
             {
                 var reqLayer = requestParameters.Layers.ElementAt(i);
                 layerQueries.Add(new LayerQuery(reqLayer.ResourceGroup, reqLayer.Layer,
-                    requestParameters.Styles.ElementAtOrDefault(i)));
+                    requestParameters.Styles.ElementAtOrDefault(i),
+                    requestParameters.Filters.ElementAtOrDefault(i)));
             }
 
-            var queryResult = await layerQueryService.GetLayersAsync(layerQueries, traceIdentifier);
-            layerList = queryResult.Layers;
-            if (queryResult.FetchCount == 0 || layerList.Count == 0 || layerList.Count != queryResult.FetchCount)
+            selection = await layerQueryService.SelectAsync(layerQueries, ServiceType.WMS, permissionService,
+                traceIdentifier);
+            if (!selection.IsSuccess)
             {
-                Logger.Value.LogWarning("[{TraceIdentifier}] 图层 {Layer} 中存在缺失图层", traceIdentifier, layers);
-                return new MapResult(Stream.Null, "QueryLayerError", null);
+                Logger.Value.LogWarning("[{TraceIdentifier}] 图层 {Layer} 选择失败：{Code}", traceIdentifier, layers,
+                    selection.Code);
+                return new MapResult(Stream.Null, selection.Code, selection.Message);
             }
 
-            for (var i = 0; i < layerList.Count; ++i)
+            var layerList = selection.Layers;
+            foreach (var layer in layerList)
             {
-                var layer = layerList[i];
                 layer.HttpClientFactory = httpClientFactory;
-                layer.Filter = requestParameters.Filters.ElementAtOrDefault(queryResult.LayerQueryIndices[i]);
-
-                var permission =
-                    await permissionService.EnforceAsync("read", layer.ResourceId, PolicyEffect.Allow);
-                if (permission)
-                {
-                    continue;
-                }
-
-                return new MapResult(Stream.Null, "403", "Forbidden");
             }
 
             var viewport = new Viewport
@@ -88,20 +201,28 @@ public class WmsService(
                 .SetGraphicsContextFactory(graphicsServiceProvider)
                 .AddLayers(layerList);
             var image = await map.GetImageAsync(viewport, format);
+            if (image == null || ReferenceEquals(image, Stream.Null) || image.CanSeek && image.Length == 0)
+            {
+                if (image != null)
+                {
+                    await image.DisposeAsync();
+                }
+
+                Logger.Value.LogWarning("[{TraceIdentifier}] 图层 {Layer} 渲染结果为空", traceIdentifier, layers);
+                return new MapResult(Stream.Null, "InternalError", InternalErrorMessage);
+            }
+
             return new MapResult(image, null, null);
         }
         catch (Exception e)
         {
-            displayUrl ??= GetMapDisplayUrl(traceIdentifier, layers, srs, bbox, width, height, format, formatOptions,
-                zFilter);
+            displayUrl ??= GetMapDisplayUrl(traceIdentifier, layers, srs, bbox, width, height, format, formatOptions);
             Logger.Value.LogError(e, "请求 {Url} 失败", displayUrl);
-            return new MapResult(Stream.Null, "InternalError", e.Message);
+            return new MapResult(Stream.Null, "InternalError", InternalErrorMessage);
         }
         finally
         {
-            if (layerList != null)
-                foreach (var layer in layerList)
-                    ResourceDisposal.DisposeSafely(layer.Source);
+            selection?.Dispose();
         }
     }
 
@@ -128,19 +249,34 @@ public class WmsService(
         return GeographicUtility.CalculateLocalScale(envelope, srid, width, height, dpi);
     }
 
+    /// <summary>获取点击位置命中的要素，并与 GetMap 使用同一发布、样式、过滤和授权选择。</summary>
+    /// <param name="layers">按原始顺序排列的查询目标。</param>
+    /// <param name="srs">查询使用的空间参考系统。</param>
+    /// <param name="bbox">父地图范围。</param>
+    /// <param name="width">父地图像素宽度。</param>
+    /// <param name="height">父地图像素高度。</param>
+    /// <param name="infoFormat">请求的响应格式；为空时使用服务默认格式。</param>
+    /// <param name="featureCount">最大返回要素数。</param>
+    /// <param name="x">查询点像素 X 坐标。</param>
+    /// <param name="y">查询点像素 Y 坐标。</param>
+    /// <param name="arguments">请求扩展参数。</param>
+    /// <param name="styles">与原始目标对应的样式列表；空值使用默认样式。</param>
+    /// <param name="zFilter">与原始目标对应的请求过滤列表。</param>
+    /// <returns>要素集合或协议错误。</returns>
     public async ValueTask<GetFeatureInfoResult> GetFeatureInfoAsync(string layers,
         string srs, string bbox, int width, int height,
         string infoFormat, int featureCount,
-        double x, double y, IDictionary<string, object> arguments)
+        double x, double y, IDictionary<string, object> arguments,
+        string styles = null, string zFilter = null)
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         string displayUrl = null;
-        List<Layer> layerList = null;
+        LayerSelectionResult selection = null;
         try
         {
             var validateResult =
                 ParameterValidator.VerifyAndBuildWmsGetFeatureInfoArguments(layers, srs, bbox, width, height, x, y,
-                    featureCount);
+                    featureCount, styles, zFilter, infoFormat);
             if (!string.IsNullOrEmpty(validateResult.Code))
             {
                 displayUrl = GetFeatureInfoDisplayUrl(traceIdentifier, layers, srs, bbox, width, height, infoFormat);
@@ -154,11 +290,21 @@ public class WmsService(
             for (var i = 0; i < validateResult.Parameters.Layers.Count; ++i)
             {
                 var layer = validateResult.Parameters.Layers.ElementAt(i);
-                layerQueries.Add(new LayerQuery(layer.ResourceGroup, layer.Layer, null));
+                layerQueries.Add(new LayerQuery(layer.ResourceGroup, layer.Layer,
+                    validateResult.Parameters.Styles.ElementAtOrDefault(i),
+                    validateResult.Parameters.Filters.ElementAtOrDefault(i)));
             }
 
-            layerList = (await layerQueryService.GetLayersAsync(layerQueries, traceIdentifier)).Layers;
-            var featureCollection = await GetFeatureInfoAsync(layerList, featureCount, srs,
+            selection = await layerQueryService.SelectAsync(layerQueries, ServiceType.WMS, permissionService,
+                traceIdentifier);
+            if (!selection.IsSuccess)
+            {
+                Logger.Value.LogWarning("[{TraceIdentifier}] 图层 {Layer} 选择失败：{Code}", traceIdentifier, layers,
+                    selection.Code);
+                return new GetFeatureInfoResult(null, selection.Code, selection.Message);
+            }
+
+            var featureCollection = await GetFeatureInfoAsync(selection.Layers, featureCount, srs,
                 validateResult.Parameters.Envelope,
                 width, height, x, y);
 
@@ -169,7 +315,7 @@ public class WmsService(
 
             displayUrl = GetFeatureInfoDisplayUrl(traceIdentifier, layers, srs, bbox, width, height, infoFormat);
             Logger.Value.LogInformation("GetFeatureInfo {Url}, hit layers: {Layers}, count: {Count}", displayUrl,
-                string.Join(", ", layerList.Select(z => z.Name)), featureCollection.Count);
+                string.Join(", ", selection.Layers.Select(z => z.Name)), featureCollection.Count);
 
             return new GetFeatureInfoResult(featureCollection, null, null);
         }
@@ -177,17 +323,15 @@ public class WmsService(
         {
             displayUrl ??= GetFeatureInfoDisplayUrl(traceIdentifier, layers, srs, bbox, width, height, infoFormat);
             Logger.Value.LogError(e, "请求 {Url} 失败", displayUrl);
-            return new GetFeatureInfoResult(null, "InternalError", e.Message);
+            return new GetFeatureInfoResult(null, "InternalError", InternalErrorMessage);
         }
         finally
         {
-            if (layerList != null)
-                foreach (var layer in layerList)
-                    ResourceDisposal.DisposeSafely(layer.Source);
+            selection?.Dispose();
         }
     }
 
-    private async Task<FeatureCollection> GetFeatureInfoAsync(List<Layer> layers,
+    private async Task<FeatureCollection> GetFeatureInfoAsync(IReadOnlyList<Layer> layers,
         int featureCount,
         string srs,
         Envelope bbox, int width, int height, double x, double y)
@@ -232,7 +376,7 @@ public class WmsService(
 
             var envelope = new Envelope(minX, maxX, minY, maxY);
             var targetEnvelope = envelope.Transform(srid, spatialDatabaseSource.Srid);
-            await foreach (var feature in spatialDatabaseSource.GetFeaturesAsync(targetEnvelope, null))
+            await foreach (var feature in spatialDatabaseSource.GetFeaturesAsync(targetEnvelope, layer.Filter))
             {
                 var attributes = new AttributesTable(feature.GetAttributes())
                 {
@@ -254,10 +398,11 @@ public class WmsService(
     private string GetMapDisplayUrl(string traceIdentifier, string layers,
         string srs, string bbox, int width,
         int height, string format,
-        string formatOptions, string cqlFilter)
+        string formatOptions)
     {
+        // 不记录原始 Z_FILTER，避免把查询条件或敏感字段写入日志。
         return
-            $"[{traceIdentifier}] LAYERS={layers}&FORMAT={format}&SRS={srs}&BBOX={bbox}&WIDTH={width}&HEIGHT={height}&FILTER={cqlFilter}&FORMAT_OPTIONS={formatOptions}";
+            $"[{traceIdentifier}] LAYERS={layers}&FORMAT={format}&SRS={srs}&BBOX={bbox}&WIDTH={width}&HEIGHT={height}&FORMAT_OPTIONS={formatOptions}";
     }
 
     private string GetFeatureInfoDisplayUrl(string traceIdentifier, string layers,

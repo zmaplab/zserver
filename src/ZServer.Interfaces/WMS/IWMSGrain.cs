@@ -47,8 +47,11 @@ public interface IWMSGrain : IGrainWithIntegerKey
     /// <param name="x">当前返回图像水平方向的像素值， 左上角为原点(0,0)</param>
     /// <param name="y">当前返回图像垂直方向的像素值， (I,J)为指定像素中心</param>
     /// <param name="arguments"></param>
+    /// <param name="styles">与 LAYERS 原始目标一一对应的样式列表；省略时使用各目标默认样式。</param>
+    /// <param name="cqlFilter">与 LAYERS 原始目标一一对应的 Z_FILTER 列表。</param>
     /// <returns></returns>
     ValueTask<ZServerResponse> GetFeatureInfoAsync(string layers, string srs, string bbox, int width, int height,
         string infoFormat, int featureCount,
-        double x, double y, IDictionary<string, object> arguments);
+        double x, double y, IDictionary<string, object> arguments,
+        string styles = null, string cqlFilter = null);
 }

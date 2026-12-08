@@ -16,6 +16,8 @@ using ZMap.DynamicCompiler;
 using ZMap.Infrastructure;
 using ZMap.Permission;
 using ZMap.Renderer.SkiaSharp.Utilities;
+using ZServer.Grains.Permission;
+using ZServer.Permission;
 using ZServer.Silo;
 using Log = Serilog.Log;
 
@@ -98,7 +100,9 @@ public static class Program
             .ConfigureServices((context, services) =>
             {
                 services.AddZServer(context.Configuration).AddSkiaSharpRenderer();
-                services.AddSingleton<IPermissionService, SiloPermissionService>();
+                services.Configure<PermissionOptions>(context.Configuration);
+                services.AddSingleton<ICallerIdentityAccessor, OrleansCallerIdentityAccessor>();
+                services.AddSingleton<IPermissionService, PermissionService>();
             })
             .ConfigureSilo()
             .UseSerilog();

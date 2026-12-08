@@ -22,12 +22,16 @@ public class LayerGroup
     /// </summary>
     public HashSet<ServiceType> Services { get; set; }
 
+    /// <summary>图层组是否参与发布和请求；禁用时不出现在能力文档，也不能被请求。</summary>
+    public bool Enabled { get; set; } = true;
+
     public LayerGroup Clone()
     {
         var layerGroup = new LayerGroup
         {
             Name = Name,
             Services = Services,
+            Enabled = Enabled,
             ResourceGroup = ResourceGroup,
             Layers = new List<Layer>()
         };

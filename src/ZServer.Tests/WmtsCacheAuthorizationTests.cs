@@ -11,6 +11,7 @@ using ZMap.Ogc;
 using ZMap.Ogc.Wmts;
 using ZMap.Permission;
 using ZMap.Source.Postgre;
+using ZMap.Style;
 using ZServer.Store;
 
 namespace ZServer.Tests;
@@ -78,6 +79,30 @@ public class WmtsCacheAuthorizationTests
         }
     }
 
+    [Fact]
+    public async Task EmptyCacheFileIsNotReturnedAsSuccess()
+    {
+        var name = "emptycache" + Guid.NewGuid().ToString("N");
+        var version = Guid.NewGuid().ToString("N");
+        var path = Utility.GetWmtsPath(name, null, "image/png", "EPSG:4326", "0", 0, 0, false, "", version);
+        Directory.CreateDirectory(Path.GetDirectoryName(path.FullPath)!);
+        try
+        {
+            await File.WriteAllBytesAsync(path.FullPath, []);
+            var grids = new GridSetStore();
+            await grids.RefreshAsync([]);
+            var service = new WmtsService(null, new Query(), new Permission { Allowed = true }, null, grids);
+            var arguments = new Dictionary<string, object> { ["ConfigurationVersion"] = version };
+            using var result = await service.GetTileAsync(name, "", "image/png", "EPSG:4326", "0", 0, 0, null,
+                arguments);
+            Assert.Equal("InternalError", result.Code);
+        }
+        finally
+        {
+            File.Delete(path.FullPath);
+        }
+    }
+
     private sealed class Permission : IPermissionService
     {
         public bool Allowed { get; set; }
@@ -87,11 +112,38 @@ public class WmtsCacheAuthorizationTests
 
     private sealed class Query : ILayerQueryService
     {
-        public Task<LayerQueryResult> GetLayersAsync(List<LayerQuery> queries, string traceIdentifier)
+        public Task<LayerQueryResult> GetLayersAsync(List<LayerQuery> queries, IPermissionService permissionService,
+            string traceIdentifier)
         {
-            var layer = new Layer(null, [], queries[0].Layer, new PostgreSource("Host=localhost"),
-                [], new Envelope(-180, 180, -90, 90));
+            var layer = CreateLayer(queries[0].Layer);
             return Task.FromResult(new LayerQueryResult([layer], 1, [0]));
+        }
+
+        public Task<IReadOnlyList<LayerCapability>> GetPublishedTargetsAsync(ServiceType service,
+            string traceIdentifier)
+            => Task.FromResult<IReadOnlyList<LayerCapability>>([]);
+
+        public async Task<LayerSelectionResult> SelectAsync(IReadOnlyList<LayerQuery> queries, ServiceType service,
+            IPermissionService permissionService, string traceIdentifier)
+        {
+            var layer = CreateLayer(queries[0].Layer);
+            if (permissionService != null &&
+                !await permissionService.EnforceAsync("read", layer.ResourceId, PolicyEffect.Allow))
+            {
+                ResourceDisposal.DisposeSafely(layer.Source);
+                return LayerSelectionResult.Failure("403", "Forbidden");
+            }
+
+            return LayerSelectionResult.Success(
+                [new LayerSelection(layer, 0, queries[0].Layer, null, null, false, false)]);
+        }
+
+        private static Layer CreateLayer(string name)
+        {
+            var layer = new Layer(null, [], name, new PostgreSource("Host=localhost"),
+                [], new Envelope(-180, 180, -90, 90));
+            layer.ConfigureStyles([new StyleSheet([], $"{name}-default")], $"{name}-default");
+            return layer;
         }
     }
 }

@@ -85,8 +85,7 @@ public class GatewayJwtBearerHandler : AuthenticationHandler<GatewayJwtBearerOpt
                 return AuthenticateResult.NoResult();
             }
 
-            Logger.LogDebug("Deserialize X-Userinfo value success: {Profile}",
-                JsonSerializer.Serialize(profile, _jsonOptions.JsonSerializerOptions));
+            // 不记录 X-Userinfo 原文或其解析结果，避免用户身份与凭据进入日志。
 
             var claims = new List<Claim>();
             Add(claims, profile, "sub", ClaimTypes.NameIdentifier);
@@ -154,13 +153,19 @@ public class GatewayJwtBearerHandler : AuthenticationHandler<GatewayJwtBearerOpt
 
             var identity = new ClaimsIdentity(claims, Scheme.Name);
             var principal = new ClaimsPrincipal(identity);
-            var ticket = new AuthenticationTicket(principal, Scheme.Name);
+            var properties = new AuthenticationProperties();
+            // 网关已验证的 X-Userinfo 原文作为内部身份凭据传播；不记录、不进入缓存键。
+            properties.StoreTokens(new[]
+            {
+                new AuthenticationToken { Name = "gateway_identity", Value = base64 }
+            });
+            var ticket = new AuthenticationTicket(principal, properties, Scheme.Name);
             result = AuthenticateResult.Success(ticket);
         }
         catch (Exception e)
         {
             Logger.LogError(e, "Handle X-Userinfo value failed");
-            result = AuthenticateResult.Fail("Handle X-Userinfo value failed: " + e.Message);
+            result = AuthenticateResult.Fail("Handle X-Userinfo value failed");
         }
 
         return result;

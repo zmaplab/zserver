@@ -30,6 +30,28 @@ public class ParameterValidatorTests
         Assert.Equal(valid, string.IsNullOrEmpty(info.Code));
     }
 
+    /// <summary>多目标使用逗号分隔，空样式项按目标回退默认，不因移除空项导致数量错位。</summary>
+    [Fact]
+    public void ParsesMultipleTargetsStylesAndFilters()
+    {
+        var result = ParameterValidator.VerifyAndBuildWmsGetMapArguments(
+            "group:roads,group:lakes", "EPSG:4326", "0,0,1,1", 256, 256, "image/png",
+            "roads-night,",
+            """{"field":"height","operator":"GreaterThan","value":10};{"field":"depth","operator":"LessThan","value":5}""");
+        Assert.Null(result.Code);
+        Assert.Equal(2, result.Parameters.Layers.Count);
+        Assert.Equal(2, result.Parameters.Styles.Length);
+        Assert.Equal("roads-night", result.Parameters.Styles[0]);
+        Assert.Equal("", result.Parameters.Styles[1]);
+        Assert.Equal(2, result.Parameters.Filters.Length);
+
+        var info = ParameterValidator.VerifyAndBuildWmsGetFeatureInfoArguments(
+            "group:roads,group:lakes", "EPSG:4326", "0,0,1,1", 256, 256, 0, 0, 1, ",night",
+            """{"field":"height","operator":"GreaterThan","value":10};""");
+        Assert.Null(info.Code);
+        Assert.Equal(2, info.Parameters.Styles.Length);
+    }
+
     /// <summary>
     /// 验证超过最大输出尺寸的请求会被拒绝。
     /// </summary>
@@ -47,5 +69,50 @@ public class ParameterValidatorTests
             null);
 
         Assert.Equal("MissingOrInvalidParameter", result.Code);
+    }
+
+    /// <summary>GetFeatureInfo 的像元坐标必须位于请求地图内，要素数必须有上限。</summary>
+    [Theory]
+    [InlineData(-1, 0, 1, "InvalidPoint")]
+    [InlineData(0, -1, 1, "InvalidPoint")]
+    [InlineData(256, 0, 1, "InvalidPoint")]
+    [InlineData(0, 256, 1, "InvalidPoint")]
+    [InlineData(0, 0, 0, "InvalidFeatureCount")]
+    [InlineData(0, 0, 1001, "InvalidFeatureCount")]
+    public void RejectsOutOfRangeFeatureInfoParameters(double x, double y, int featureCount, string code)
+    {
+        var result = ParameterValidator.VerifyAndBuildWmsGetFeatureInfoArguments(
+            "layer", "EPSG:4326", "0,0,1,1", 256, 256, x, y, featureCount);
+
+        Assert.Equal(code, result.Code);
+    }
+
+    /// <summary>当前实现只返回 GeoJSON，INFO_FORMAT 必须与 capabilities 广告一致。</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("application/json", true)]
+    [InlineData("application/geo+json", false)]
+    [InlineData("text/html", false)]
+    public void ValidatesInfoFormatConsistency(string infoFormat, bool valid)
+    {
+        var result = ParameterValidator.VerifyAndBuildWmsGetFeatureInfoArguments(
+            "layer", "EPSG:4326", "0,0,1,1", 256, 256, 0, 0, 1, null, null, infoFormat);
+
+        Assert.Equal(valid, string.IsNullOrEmpty(result.Code));
+        if (!valid)
+        {
+            Assert.Equal("InvalidFormat", result.Code);
+        }
+    }
+
+    /// <summary>上限内的要素数与边界像元坐标仍应通过校验。</summary>
+    [Fact]
+    public void AcceptsFeatureInfoBoundaryValues()
+    {
+        var result = ParameterValidator.VerifyAndBuildWmsGetFeatureInfoArguments(
+            "layer", "EPSG:4326", "0,0,1,1", 256, 256, 255, 255, 1000, null, null, "application/json");
+
+        Assert.Null(result.Code);
     }
 }

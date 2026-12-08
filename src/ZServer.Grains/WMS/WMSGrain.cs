@@ -19,10 +19,19 @@ namespace ZServer.Grains.WMS;
 [StatelessWorker]
 public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider services) : Grain, IWMSGrain
 {
-    public ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
+    public async ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
         IDictionary<string, object> arguments)
     {
-        return ValueTask.FromResult(new ZServerResponse());
+        using var lease = snapshots.Acquire();
+        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
+        using var result = await wmsService.GetCapabilitiesAsync(version, format, arguments);
+        if (!result.IsSuccess())
+        {
+            return ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
+        }
+
+        var bytes = await result.Stream.ToArrayAsync();
+        return ZServerResponseFactory.Ok(bytes, "application/vnd.ogc.wms_xml");
     }
 
     /// <summary>
@@ -69,17 +78,21 @@ public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider service
     public async ValueTask<ZServerResponse> GetFeatureInfoAsync(string layers, string srs, string bbox, int width,
         int height,
         string infoFormat, int featureCount,
-        double x, double y, IDictionary<string, object> arguments)
+        double x, double y, IDictionary<string, object> arguments, string styles = null, string cqlFilter = null)
     {
         using var lease = snapshots.Acquire();
         var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
         var modeState = await wmsService.GetFeatureInfoAsync(layers, srs, bbox,
             width, height, infoFormat, featureCount,
-            x, y, arguments);
+            x, y, arguments, styles, cqlFilter);
 
-        if (!string.IsNullOrEmpty(modeState.Code))
+        if (!string.IsNullOrEmpty(modeState.Code) || modeState.Features == null)
         {
-            return ZServerResponseFactory.Ok(Encoding.UTF8.GetBytes(""), "application/json");
+            return ZServerResponseFactory.Failed(
+                string.IsNullOrEmpty(modeState.Code)
+                    ? "The feature info request could not be completed."
+                    : modeState.Message,
+                string.IsNullOrEmpty(modeState.Code) ? "InternalError" : modeState.Code);
         }
 
         var json = GeoJsonSerializer.Serialize(modeState.Features);

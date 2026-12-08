@@ -265,6 +265,18 @@ public class GridSetStore : IGridSetStore
         return Task.FromResult(gridSet);
     }
 
+    /// <summary>返回已配置网格集与内置网格集的并集，按名称去重。</summary>
+    /// <returns>只读网格集列表。</returns>
+    public Task<IReadOnlyList<GridSet>> GetAllAsync()
+    {
+        var gridSets = Cache.Values
+            .Concat(DefaultGridSets.All)
+            .GroupBy(x => x.Name, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToList();
+        return Task.FromResult<IReadOnlyList<GridSet>>(gridSets);
+    }
+
     [SuppressMessage("ReSharper", "UnusedAutoPropertyAccessor.Local")]
     private class GridSetEntity
     {

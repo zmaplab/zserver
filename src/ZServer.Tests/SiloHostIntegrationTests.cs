@@ -12,6 +12,7 @@ using Orleans;
 using Xunit;
 using ZMap.Permission;
 using ZServer.Interfaces.WMS;
+using ZServer.Permission;
 using ZServer.SiloHost;
 
 namespace ZServer.Tests;
@@ -20,21 +21,6 @@ namespace ZServer.Tests;
 [Collection("WebApplication collection")]
 public class SiloHostIntegrationTests
 {
-    /// <summary>未配置权限接口时兼容开放模式；配置后无身份传播时拒绝。</summary>
-    /// <param name="api">可选的权限接口地址。</param>
-    /// <param name="allowed">预期权限结果。</param>
-    /// <returns>异步测试任务。</returns>
-    [Theory]
-    [InlineData(null, true)]
-    [InlineData("https://permissions.example/", false)]
-    public async Task PermissionServiceFailsClosedWhenConfigured(string api, bool allowed)
-    {
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
-            new Dictionary<string, string> { ["PermissionApi"] = api }).Build();
-        var permissions = new SiloPermissionService(configuration);
-        Assert.Equal(allowed, await permissions.EnforceAsync("read", "roads", PolicyEffect.Allow));
-    }
-
     /// <summary>在隔离工作目录中使用生产注册启动 silo，加载 COG 并请求真实 grain；无效候选阻止就绪。</summary>
     /// <returns>异步测试任务。</returns>
     [Fact]
@@ -117,7 +103,7 @@ public class SiloHostIntegrationTests
         {
             using var lease = snapshots.Acquire();
             Assert.NotNull(lease.LayerQuery);
-            Assert.IsType<SiloPermissionService>(host.Services.GetRequiredService<IPermissionService>());
+            Assert.IsType<PermissionService>(host.Services.GetRequiredService<IPermissionService>());
             var grain = host.Services.GetRequiredService<IGrainFactory>().GetGrain<IWMSGrain>(0);
             var response = await grain.GetMapAsync("cog", "", "EPSG:3857", "0,0,512,512", 256, 256,
                 "image/png", false, "0xFFFFFF", 0, null, null, new Dictionary<string, object>());

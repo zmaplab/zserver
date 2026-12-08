@@ -168,7 +168,7 @@ public class ConfigurationSnapshotsTests
             using var lease = snapshots.Acquire();
             entered.SetResult();
             await release.Task;
-            var layers = await lease.LayerQuery.GetLayersAsync([new LayerQuery(null, "roads", null)], "old");
+            var layers = await lease.LayerQuery.GetLayersAsync([new LayerQuery(null, "roads", null)], new AllowAllPermissionService(), "old");
             var layer = Assert.Single(layers.Layers);
             try { Assert.Equal("old_data", Assert.IsType<PostgreSource>(layer.Source).Table); }
             finally { layer.Source.Dispose(); }
@@ -177,7 +177,7 @@ public class ConfigurationSnapshotsTests
         await snapshots.PublishAsync([LayerConfiguration("new_data")]);
         using (var lease = snapshots.Acquire())
         {
-            var layers = await lease.LayerQuery.GetLayersAsync([new LayerQuery(null, "roads", null)], "new");
+            var layers = await lease.LayerQuery.GetLayersAsync([new LayerQuery(null, "roads", null)], new AllowAllPermissionService(), "new");
             var layer = Assert.Single(layers.Layers);
             try { Assert.Equal("new_data", Assert.IsType<PostgreSource>(layer.Source).Table); }
             finally { layer.Source.Dispose(); }
@@ -587,6 +587,8 @@ public class ConfigurationSnapshotsTests
             if (block != null) await block();
         }
         public Task<GridSet> FindAsync(string name) => Task.FromResult<GridSet>(null);
+        public Task<IReadOnlyList<GridSet>> GetAllAsync()
+            => Task.FromResult<IReadOnlyList<GridSet>>([]);
         public void Dispose()
         {
             Disposed = true;

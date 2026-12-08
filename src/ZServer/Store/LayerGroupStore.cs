@@ -54,6 +54,7 @@ public class LayerGroupStore(
 
                     var layerGroup = Activator.CreateInstance<LayerGroup>();
                     layerGroup.Services = services;
+                    layerGroup.Enabled = obj["enabled"]?.ToObject<bool>() ?? true;
                     layerGroup.Name = name;
                     layerGroup.ResourceGroup = resourceGroup;
                     layerGroup.Layers = new List<Layer>();

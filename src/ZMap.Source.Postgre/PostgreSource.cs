@@ -16,7 +16,8 @@ using ZMap.Infrastructure;
 
 namespace ZMap.Source.Postgre;
 
-public sealed class PostgreSource(string connectionString) : SpatialDatabaseSource(connectionString), IValidatedSource
+public sealed class PostgreSource(string connectionString) : SpatialDatabaseSource(connectionString), IValidatedSource,
+    IRequestFilterValidator
 {
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<PostgreSource>);
     private readonly SharedPools _pools = new();
@@ -190,11 +191,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         //     $"SELECT CASE WHEN ST_HasArc({Geometry}) THEN {Geometry} ELSE ST_Simplify(ST_Force2D({Geometry}), 0.00001, true) END as geom{columnSql} from (SELECT {Geometry} as geom{columnSql} FROM {Table} WHERE {@where} {Geometry} && ST_MakeEnvelope({bbox.MinX}, {bbox.MinY},{bbox.MaxX},{bbox.MaxY}, {SRID})) t";
 
         var parameters = new Dictionary<string, object>();
-        var sql = BuildBaseSql(parameters);
-        if (!string.IsNullOrWhiteSpace(fitler))
-        {
-            sql += " AND (" + CompileRequestFilter(JObject.Parse(fitler), parameters, 0) + ")";
-        }
+        var sql = GetRequestSql(fitler, parameters);
 
         if (EnvironmentVariables.EnableSensitiveDataLogging)
         {
@@ -279,7 +276,35 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         return BuildBaseSql(new Dictionary<string, object>());
     }
 
-    /// <summary>编译请求过滤器并附加到基础 SQL。</summary>
+    /// <summary>根据固定过滤和请求过滤构建参数化查询；两者以 AND 组合。</summary>
+    /// <param name="requestFilter">请求过滤 JSON；为空时仅包含固定过滤。</param>
+    /// <param name="parameters">查询参数集合，方法会追加固定和请求过滤参数。</param>
+    /// <returns>基础查询与请求过滤组合后的 SQL。</returns>
+    internal string GetRequestSql(string requestFilter, Dictionary<string, object> parameters)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        var sql = BuildBaseSql(parameters);
+        if (!string.IsNullOrWhiteSpace(requestFilter))
+        {
+            sql += " AND (" + CompileRequestFilter(JObject.Parse(requestFilter), parameters, 0) + ")";
+        }
+
+        return sql;
+    }
+
+    /// <summary>编译请求过滤以验证语法和参数数量；不会访问数据库。</summary>
+    /// <param name="filter">请求过滤 JSON。</param>
+    /// <exception cref="ArgumentException">过滤为空、结构不受支持或过于复杂。</exception>
+    /// <exception cref="Newtonsoft.Json.JsonException">过滤不是合法 JSON。</exception>
+    public void ValidateRequestFilter(string filter)
+    {
+        if (string.IsNullOrWhiteSpace(filter))
+            throw new ArgumentException("Request filter is empty.");
+        var token = JObject.Parse(filter);
+        CompileRequestFilter(token, new Dictionary<string, object>(), 0);
+    }
+
+    /// <summary>编译请求过滤器并附加到基础 SQL，供既有无固定过滤的调用方使用。</summary>
     /// <param name="baseSql">基础查询。</param>
     /// <param name="filter">请求过滤器 JSON。</param>
     /// <returns>包含参数占位符的查询。</returns>

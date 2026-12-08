@@ -11,6 +11,7 @@ public partial class Layer : IVisibleLimit
     private readonly List<StyleSheet> _alternativeStyles = [];
     private List<StyleSheet> _configuredStyles;
     private string _configuredDefaultStyleId;
+    private StyleSheet _requestStyleSheet;
 
     /// <summary>
     /// 图层名称
@@ -47,8 +48,12 @@ public partial class Layer : IVisibleLimit
     /// </summary>
     public List<StyleGroup> StyleGroups { get; set; }
 
+    /// <summary>本次请求选中的样式表；为空时使用发布默认样式。</summary>
+    public StyleSheet RequestStyleSheet => _requestStyleSheet;
+
     /// <summary>由既有样式组按顺序组成的默认样式表。</summary>
-    public StyleSheet DefaultStyleSheet => _configuredStyles?.First(x => x.Id == _configuredDefaultStyleId)
+    public StyleSheet DefaultStyleSheet => _requestStyleSheet
+        ?? _configuredStyles?.First(x => x.Id == _configuredDefaultStyleId)
         ?? new StyleSheet(StyleGroups, DefaultStyleSheetId, Name);
 
     /// <summary>旧样式组组合后的默认发布标识。</summary>
@@ -163,8 +168,24 @@ public partial class Layer : IVisibleLimit
         ArgumentNullException.ThrowIfNull(styleGroup);
         _configuredStyles = null;
         _configuredDefaultStyleId = null;
+        _requestStyleSheet = null;
         _alternativeStyles.Clear();
         StyleGroups = [styleGroup];
+    }
+
+    /// <summary>在当前请求副本上选择已发布样式，不修改共享发布对象。</summary>
+    /// <param name="styleSheet">已发布样式表；须非空且属于本图层发布列表。</param>
+    /// <exception cref="ArgumentNullException">样式表为空。</exception>
+    /// <exception cref="ArgumentException">样式未在本图层发布。</exception>
+    public void SelectStyleSheet(StyleSheet styleSheet)
+    {
+        ArgumentNullException.ThrowIfNull(styleSheet);
+        if (string.IsNullOrWhiteSpace(styleSheet.Id) ||
+            !AvailableStyles.Any(x => string.Equals(x.Id, styleSheet.Id, StringComparison.Ordinal)))
+            throw new ArgumentException("The style sheet is not published by this layer.", nameof(styleSheet));
+        _requestStyleSheet = styleSheet;
+        // 可见性预检与按需配置的瓦片/栅格路径读取 StyleGroups，因此同步到本次请求副本。
+        StyleGroups = styleSheet.Rules.ToList();
     }
 
     public Task LoadAsync()

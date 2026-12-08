@@ -9,7 +9,6 @@ namespace ZMap;
 /// </summary>
 public class Map
 {
-    private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<Map>());
     private readonly List<Layer> _layers = new();
     private IGraphicsServiceProvider _graphicsServiceProvider;
     private Zoom _zoom;
@@ -56,23 +55,28 @@ public class Map
     /// 获取指定区域的图片
     /// 只传渲染区域，而不使用 tile 的原因是，即便 matrixSet 名称一样，并不能保证是一致的。
     /// </summary>
-    /// <param name="viewport"></param>
-    /// <param name="imageFormat"></param>
-    /// <returns></returns>
+    /// <param name="viewport">请求的渲染范围与尺寸；Extent 必须有效。</param>
+    /// <param name="imageFormat">输出图像格式。</param>
+    /// <returns>非空且非零字节的图像流；调用方负责释放。</returns>
+    /// <exception cref="ArgumentNullException">viewport 为空。</exception>
+    /// <exception cref="ArgumentException">viewport 范围为空或无效。</exception>
+    /// <exception cref="InvalidOperationException">未配置图形服务、创建失败或返回空图像。</exception>
     public async Task<Stream> GetImageAsync(Viewport viewport, string imageFormat)
     {
+        ArgumentNullException.ThrowIfNull(viewport);
         if (viewport.Extent == null || viewport.Extent.IsNull)
         {
-            return Stream.Null;
+            throw new ArgumentException("A valid viewport extent is required.", nameof(viewport));
+        }
+
+        if (_graphicsServiceProvider == null)
+        {
+            throw new InvalidOperationException("A graphics service provider is required.");
         }
 
         using var graphicsService =
-            _graphicsServiceProvider.Create(viewport.Width, viewport.Height);
-        if (graphicsService == null)
-        {
-            Logger.Value.LogWarning("创建图形服务失败");
-            return Stream.Null;
-        }
+            _graphicsServiceProvider.Create(viewport.Width, viewport.Height) ??
+            throw new InvalidOperationException("The graphics service could not be created.");
 
         graphicsService.TraceIdentifier = Id;
 
@@ -83,6 +87,12 @@ public class Map
             await layer.RenderAsync(graphicsService, viewport, _srid, _zoom);
         }
 
-        return graphicsService.GetImage(imageFormat, viewport.Bordered);
+        var image = graphicsService.GetImage(imageFormat, viewport.Bordered);
+        if (image == null || ReferenceEquals(image, Stream.Null) || image.CanSeek && image.Length == 0)
+        {
+            throw new InvalidOperationException("The graphics service returned no image data.");
+        }
+
+        return image;
     }
 }

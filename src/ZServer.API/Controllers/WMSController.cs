@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans;
 using ZMap;
+using ZMap.Extensions;
 using ZMap.Ogc.Wms;
 using ZServer.Interfaces;
 using ZServer.Interfaces.WMS;
@@ -55,21 +56,23 @@ public class WMSController(
     /// <param name="formatOptions">格式化参数，参考 WMS 标准</param>
     /// <param name="featureCount"></param>
     /// <param name="exceptions">异常格式：XML 或者 JSON</param>
+    /// <param name="infoFormat">GetFeatureInfo 响应格式；省略时使用服务默认 JSON。</param>
     /// <param name="x"></param>
     /// <param name="y"></param>
     /// <param name="buffer"></param>
     /// <param name="bordered"></param>
     /// <param name="sd">可选的视图比例尺分母；无效时使用请求范围中心计算。</param>
+    /// <param name="version">请求的 WMS 版本；首版输出 1.1.1 兼容能力文档。</param>
     [HttpGet]
     public async Task GetAsync(
         [StringLength(25), Required] string request,
-        [StringLength(255), Required] string layers,
+        [StringLength(255)] string layers,
         [StringLength(255)] string styles,
-        [StringLength(15), Required] string srs,
-        [StringLength(100), Required] string bbox,
+        [StringLength(15)] string srs,
+        [StringLength(100)] string bbox,
         int width,
         int height,
-        [StringLength(25)] string format,
+        [StringLength(100)] string format,
         bool transparent,
         [StringLength(25)] string bgColor,
         int time,
@@ -78,9 +81,13 @@ public class WMSController(
         [FromQuery(Name = "FORMAT_OPTIONS"), StringLength(100)]
         string formatOptions,
         [StringLength(255)] string exceptions,
+        [FromQuery(Name = "INFO_FORMAT"), StringLength(100)]
+        string infoFormat,
         float x, float y, int featureCount = 1, int buffer = 0, bool bordered = false,
-        [FromQuery(Name = "SD")] string sd = null)
+        [FromQuery(Name = "SD")] string sd = null, [FromQuery(Name = "VERSION")] string version = "1.1.1")
     {
+        var callerIdentity = await CallerContext.CaptureAsync(HttpContext);
+        using var caller = CallerContext.Begin(callerIdentity);
         // var layerList = layers.Split(',', StringSplitOptions.RemoveEmptyEntries);
         // foreach (var layer in layerList)
         // {
@@ -94,9 +101,9 @@ public class WMSController(
         //     return;
         // }
 
-        switch (request)
+        switch (request?.Trim().ToUpperInvariant())
         {
-            case "GetMap":
+            case "GETMAP":
             {
                 if (options.Value.WmsCluster)
                 {
@@ -146,38 +153,85 @@ public class WMSController(
 
                 break;
             }
-            case "GetFeatureInfo":
+            case "GETFEATUREINFO":
             {
                 if (options.Value.WmsCluster)
                 {
                     var friend = clusterClient.GetGrain<IWMSGrain>(0);
                     var result =
-                        await friend.GetFeatureInfoAsync(layers, srs, bbox, width, height, null, featureCount, x, y,
+                        await friend.GetFeatureInfoAsync(layers, srs, bbox, width, height, infoFormat, featureCount, x, y,
                             new Dictionary<string, object>
                             {
                                 { Defaults.TraceIdentifier, HttpContext.TraceIdentifier }
-                            });
-                    await HttpContext.WriteAsync(result);
+                            }, styles, filter);
+                    if (result.Exception == null && result.Body is not { Length: > 0 })
+                    {
+                        result = ZServerResponseFactory.Failed(
+                            "The feature info request could not be completed.", "InternalError");
+                    }
+
+                    await HttpContext.WriteZServerResponseAsync(result);
                 }
                 else
                 {
                     using var lease = snapshots.Acquire();
                     var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-                    var result = await wmsService.GetFeatureInfoAsync(layers, srs, bbox, width, height, null,
+                    var result = await wmsService.GetFeatureInfoAsync(layers, srs, bbox, width, height, infoFormat,
                         featureCount, x, y,
                         new Dictionary<string, object>
                         {
                             { Defaults.TraceIdentifier, HttpContext.TraceIdentifier }
-                        });
+                        }, styles, filter);
 
-                    if (!string.IsNullOrEmpty(result.Code))
+                    if (!string.IsNullOrEmpty(result.Code) || result.Features == null)
                     {
-                        var response = ZServerResponseFactory.Failed(result.Message, result.Code);
+                        var response = ZServerResponseFactory.Failed(
+                            string.IsNullOrEmpty(result.Code)
+                                ? "The feature info request could not be completed."
+                                : result.Message,
+                            string.IsNullOrEmpty(result.Code) ? "InternalError" : result.Code);
                         await HttpContext.WriteZServerResponseAsync(response);
                         break;
                     }
 
                     await HttpContext.WriteAsync(result.Features);
+                }
+
+                break;
+            }
+            case "GETCAPABILITIES":
+            {
+                if (options.Value.WmsCluster)
+                {
+                    var grain = clusterClient.GetGrain<IWMSGrain>(0);
+                    var result = await grain.GetCapabilitiesAsync(version, format, new Dictionary<string, object>
+                    {
+                        { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                        { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
+                    });
+                    await HttpContext.WriteZServerResponseAsync(result);
+                }
+                else
+                {
+                    using var lease = snapshots.Acquire();
+                    var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
+                    using var result = await wmsService.GetCapabilitiesAsync(version, format,
+                        new Dictionary<string, object>
+                        {
+                            { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                            { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
+                        });
+                    if (!result.IsSuccess())
+                    {
+                        var response = ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
+                        await HttpContext.WriteZServerResponseAsync(response);
+                        break;
+                    }
+
+                    var bytes = await result.Stream.ToArrayAsync();
+                    HttpContext.Response.ContentType = "application/vnd.ogc.wms_xml";
+                    HttpContext.Response.ContentLength = bytes.Length;
+                    await HttpContext.Response.BodyWriter.WriteAsync(bytes);
                 }
 
                 break;

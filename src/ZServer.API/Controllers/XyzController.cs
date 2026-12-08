@@ -43,6 +43,8 @@ public class XyzController(ILogger<XyzController> logger, IClusterClient cluster
         [StringLength(20)] string format = "image/png", [StringLength(12)] string tileMatrixSet = "3857",
         [StringLength(255)] string style = null, bool bordered = false)
     {
+        var callerIdentity = await CallerContext.CaptureAsync(HttpContext);
+        using var caller = CallerContext.Begin(callerIdentity);
         tileMatrixSet = $"EPSG:{tileMatrixSet}";
         var tileMatrix = z;
         var tileCol = x;

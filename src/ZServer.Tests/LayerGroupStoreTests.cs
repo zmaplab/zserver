@@ -54,6 +54,7 @@ public class LayerGroupStoreTests : BaseTests, IAsyncLifetime
         var layerGroup = await store.FindAsync("berlin_group");
         Assert.NotNull(layerGroup);
         Assert.Equal("berlin_group", layerGroup.Name);
+        Assert.True(layerGroup.Enabled);
 
         var shpLayer = layerGroup.Layers[0];
         var pgLayer = layerGroup.Layers[1];
