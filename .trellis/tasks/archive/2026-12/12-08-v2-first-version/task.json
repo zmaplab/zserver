@@ -1,0 +1,33 @@
+{
+  "id": "v2-first-version",
+  "name": "v2-first-version",
+  "title": "V2 first-version migration",
+  "description": "Deliver the confirmed V2 first-version mapping model, compatibility migration, protocol integration and verification",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "Lewis Zou",
+  "assignee": "Lewis Zou",
+  "createdAt": "2026-12-08",
+  "completedAt": "2026-12-08",
+  "branch": "feat/v2-first-version",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-08-v2-styles",
+    "12-08-v2-sources",
+    "12-08-v2-snapshots",
+    "12-08-v2-selection",
+    "12-08-v2-render",
+    "12-08-v2-integration"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
