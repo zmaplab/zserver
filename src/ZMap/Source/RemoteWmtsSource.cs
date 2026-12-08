@@ -13,6 +13,16 @@ namespace ZMap.Source;
 
 public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSource, IValidatedSource
 {
+    private readonly SnapshotCache _snapshotCache = new();
+    private int _disposed;
+    private bool _loaded;
+
+    private sealed class SnapshotCache
+    {
+        public readonly string Id = Guid.NewGuid().ToString("N");
+        public int References = 1;
+        public string Folder;
+    }
     private string _cacheFolder;
     public string Key { get; set; }
     public string Name { get; set; }
@@ -62,9 +72,10 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
         ValidateCacheComponent(Name, nameof(Name));
         ValidateEndpoint(string.Format(url, 0, 0, 0));
         // URL 模板包含图层、样式、格式和认证等影响远端结果的参数；只将摘要用于路径和缓存键。
-        var datasetId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
+        var datasetId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url + "\n" + _snapshotCache.Id)));
         _cacheFolder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cache", "wmts", "remote", datasetId);
-        if (GridSet != null)
+        _snapshotCache.Folder = _cacheFolder;
+        if (_loaded)
         {
             return;
         }
@@ -187,6 +198,7 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
         CoordinateSystem = tuple.CoordinateSystem;
         Srid = GridSet.SRID;
         Envelope = tuple.Extent;
+        _loaded = true;
     }
 
     public Task<ImageData> GetImageAsync(string matrix, int col, int row)
@@ -243,7 +255,8 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
             }
             catch (IOException) when (File.Exists(path))
             {
-                // 并发请求已完成发布，当前请求仍可返回自己下载的完整数据。
+                // 同一快照内并发下载可能得到不同内容；以首先发布的瓦片为准。
+                bytes = await File.ReadAllBytesAsync(path, cancellationToken);
             }
         }
         finally
@@ -325,11 +338,21 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0 ||
+            Interlocked.Decrement(ref _snapshotCache.References) != 0)
+            return;
+        var datasetId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url + "\n" + _snapshotCache.Id)));
+        Cache.Remove($"RemoteWmtsCapabilities:{datasetId}");
+        if (_snapshotCache.Folder != null && Directory.Exists(_snapshotCache.Folder))
+            Directory.Delete(_snapshotCache.Folder, recursive: true);
     }
 
     public ISource Clone()
     {
-        return (ISource)MemberwiseClone();
+        var clone = (RemoteWmtsSource)MemberwiseClone();
+        clone._disposed = 0;
+        Interlocked.Increment(ref _snapshotCache.References);
+        return clone;
     }
 
     [GeneratedRegex("\\d+")]

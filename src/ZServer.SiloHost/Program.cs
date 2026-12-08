@@ -2,8 +2,10 @@
 using Microsoft.Extensions.Hosting;
 using System.Text;
 using System.Threading.Tasks;
+using System.Runtime.CompilerServices;
 using Dapper;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using NetTopologySuite;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Geometries.Implementation;
@@ -12,9 +14,12 @@ using Serilog;
 using ZMap;
 using ZMap.DynamicCompiler;
 using ZMap.Infrastructure;
+using ZMap.Permission;
 using ZMap.Renderer.SkiaSharp.Utilities;
 using ZServer.Silo;
 using Log = Serilog.Log;
+
+[assembly: InternalsVisibleTo("ZServer.Tests")]
 
 namespace ZServer.SiloHost;
 
@@ -38,6 +43,14 @@ public static class Program
             Directory.CreateDirectory("cache");
         }
 
+        return CreateHostBuilder(args).RunConsoleAsync();
+    }
+
+    /// <summary>构建独立 silo 主机，加载配置并注册快照和协议服务。</summary>
+    /// <param name="args">主机命令行参数。</param>
+    /// <returns>尚未启动的主机构建器。</returns>
+    internal static IHostBuilder CreateHostBuilder(string[] args)
+    {
         return new HostBuilder()
             .ConfigureHostConfiguration(x =>
             {
@@ -75,14 +88,19 @@ public static class Program
                 }
 
                 builder.AddCommandLine(args);
+                builder.AddEnvironmentVariables("ZSERVER_");
 
                 _configuration = builder.Build();
 
                 EnvironmentVariables.OrleansHostIP = EnvironmentVariables.GetValue(_configuration, "ORLEANS_HOST_IP");
                 Log.Logger = new LoggerConfiguration().ReadFrom.Configuration(builder.Build()).CreateLogger();
             })
+            .ConfigureServices((context, services) =>
+            {
+                services.AddZServer(context.Configuration).AddSkiaSharpRenderer();
+                services.AddSingleton<IPermissionService, SiloPermissionService>();
+            })
             .ConfigureSilo()
-            .UseSerilog()
-            .RunConsoleAsync();
+            .UseSerilog();
     }
 }

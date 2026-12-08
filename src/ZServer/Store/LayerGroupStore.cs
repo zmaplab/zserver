@@ -12,50 +12,62 @@ namespace ZServer.Store;
 public class LayerGroupStore(
     IResourceGroupStore resourceGroupStore,
     ILayerStore layerStore)
-    : ILayerGroupStore
+    : ILayerGroupStore, IDisposable
 {
-    private static Dictionary<string, LayerGroup> _cache = new();
+    private Dictionary<string, LayerGroup> _cache = new();
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<LayerGroupStore>());
 
     public async Task RefreshAsync(List<JObject> configurations)
     {
         var dict = new Dictionary<string, LayerGroup>();
 
-        foreach (var configuration in configurations)
+        try
         {
-            var sections = configuration.SelectToken("layerGroups");
-            if (sections == null)
+            foreach (var configuration in configurations)
             {
-                continue;
-            }
-
-            foreach (var section in sections.Children<JProperty>())
-            {
-                var name = section.Name;
-                var obj = section.Value as JObject;
-                if (obj == null)
+                var sections = configuration.SelectToken("layerGroups");
+                if (sections == null)
                 {
                     continue;
                 }
+                if (sections is not JObject)
+                    throw new ArgumentException("layerGroups must be an object.");
 
-                var resourceGroupName = obj["resourceGroup"]?.ToObject<string>();
+                foreach (var section in sections.Children<JProperty>())
+                {
+                    var name = section.Name;
+                    var obj = section.Value as JObject;
+                    if (string.IsNullOrWhiteSpace(name) || obj == null)
+                        throw new ArgumentException($"Invalid layer group '{name}'.");
 
-                var resourceGroup = string.IsNullOrWhiteSpace(resourceGroupName)
-                    ? null
-                    : await resourceGroupStore.FindAsync(resourceGroupName);
-                var servicesToken = obj["services"];
-                var services = servicesToken == null
-                    ? new HashSet<ServiceType>()
-                    : servicesToken.ToObject<HashSet<ServiceType>>();
+                    var resourceGroupName = obj["resourceGroup"]?.ToObject<string>();
 
-                var layerGroup = Activator.CreateInstance<LayerGroup>();
-                layerGroup.Services = services;
-                layerGroup.Name = name;
-                layerGroup.ResourceGroup = resourceGroup;
-                layerGroup.Layers = new List<Layer>();
-                await RestoreAsync(layerGroup, obj);
-                dict.Add(name, layerGroup);
+                    var resourceGroup = string.IsNullOrWhiteSpace(resourceGroupName)
+                        ? null
+                        : await resourceGroupStore.FindAsync(resourceGroupName);
+                    if (!string.IsNullOrWhiteSpace(resourceGroupName) && resourceGroup == null)
+                        throw new ArgumentException($"Layer group '{name}' references missing resource group '{resourceGroupName}'.");
+                    var servicesToken = obj["services"];
+                    var services = servicesToken == null
+                        ? new HashSet<ServiceType>()
+                        : servicesToken.ToObject<HashSet<ServiceType>>();
+
+                    var layerGroup = Activator.CreateInstance<LayerGroup>();
+                    layerGroup.Services = services;
+                    layerGroup.Name = name;
+                    layerGroup.ResourceGroup = resourceGroup;
+                    layerGroup.Layers = new List<Layer>();
+                    dict.Add(name, layerGroup);
+                    await RestoreAsync(layerGroup, obj);
+                }
             }
+        }
+        catch
+        {
+            foreach (var group in dict.Values)
+                foreach (var layer in group.Layers)
+                    ResourceDisposal.DisposeSafely(layer.Source);
+            throw;
         }
 
         _cache = dict;
@@ -107,6 +119,9 @@ public class LayerGroupStore(
 
         if (layerGroup == null || layerGroup.ResourceGroup?.Name != resourceGroupName)
         {
+            if (layerGroup != null)
+                foreach (var layer in layerGroup.Layers)
+                    ResourceDisposal.DisposeSafely(layer.Source);
             return null;
         }
 
@@ -122,8 +137,20 @@ public class LayerGroupStore(
 
     public ValueTask<List<LayerGroup>> GetAllAsync()
     {
-        var items = _cache.Values.Select(x => x.Clone()).ToList();
-        return new ValueTask<List<LayerGroup>>(items);
+        var items = new List<LayerGroup>();
+        try
+        {
+            foreach (var group in _cache.Values)
+                items.Add(group.Clone());
+            return new ValueTask<List<LayerGroup>>(items);
+        }
+        catch
+        {
+            foreach (var group in items)
+                foreach (var layer in group.Layers)
+                    ResourceDisposal.DisposeSafely(layer.Source);
+            throw;
+        }
     }
 
     public ValueTask<List<LayerGroup>> GetListAsync(string resourceGroup)
@@ -134,20 +161,28 @@ public class LayerGroupStore(
             return new ValueTask<List<LayerGroup>>(result);
         }
 
-        foreach (var value in _cache.Values)
+        try
         {
-            if (value.ResourceGroup?.Name == resourceGroup)
+            foreach (var value in _cache.Values)
             {
-                result.Add(value.Clone());
+                if (value.ResourceGroup?.Name == resourceGroup)
+                    result.Add(value.Clone());
             }
+            return new ValueTask<List<LayerGroup>>(result);
         }
-
-        return new ValueTask<List<LayerGroup>>(result);
+        catch
+        {
+            foreach (var group in result)
+                foreach (var layer in group.Layers)
+                    ResourceDisposal.DisposeSafely(layer.Source);
+            throw;
+        }
     }
 
     private async Task RestoreAsync(LayerGroup layerGroup, JObject section)
     {
-        var layerNames = section["layers"]?.ToObject<HashSet<string>>();
+        // List<string> 才能保持绘制顺序
+        var layerNames = section["layers"]?.ToObject<List<string>>();
         if (layerNames != null)
         {
             foreach (var layerName in layerNames)
@@ -167,12 +202,20 @@ public class LayerGroupStore(
                         break;
                 }
 
-                if (layer != null)
-                {
-                    layerGroup.Layers.Add(layer);
-                }
+                if (layer == null)
+                    throw new ArgumentException($"Layer group '{layerGroup.Name}' references missing layer '{layerName}'.");
+                layerGroup.Layers.Add(layer);
             }
         }
+    }
+
+    /// <summary>释放图层组中的配置图层数据源。</summary>
+    public void Dispose()
+    {
+        foreach (var group in _cache.Values)
+            foreach (var layer in group.Layers)
+                ResourceDisposal.DisposeSafely(layer.Source);
+        _cache.Clear();
     }
 
     // private async Task RestoreAsync(LayerGroup layerGroup, IConfigurationSection section)

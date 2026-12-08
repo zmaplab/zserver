@@ -6,15 +6,11 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using ZMap.Infrastructure;
 
 namespace ZServer.Store;
 
 public class FileJsonStoreProvider(string path, ILogger<FileJsonStoreProvider> logger) : IJsonStoreProvider
 {
-    private DateTime _lastWriteTime;
-    private string _lastHash;
-
     public string Path => path;
 
     public async Task<List<JObject>> GetConfigurationAsync()
@@ -24,22 +20,7 @@ public class FileJsonStoreProvider(string path, ILogger<FileJsonStoreProvider> l
             return null;
         }
 
-        var file = new FileInfo(path);
-        if (file.LastWriteTime == _lastWriteTime)
-        {
-            return null;
-        }
-
-        _lastWriteTime = file.LastWriteTime;
-
         var bytes = await File.ReadAllBytesAsync(path);
-        var hash = CryptographyUtility.ComputeHash(bytes);
-        if (hash == _lastHash)
-        {
-            return null;
-        }
-
-        _lastHash = hash;
         var json = Encoding.UTF8.GetString(bytes).Replace("\uFEFF", "").Replace("\u200B", "");
 
         var result = JsonConvert.DeserializeObject(json) as JObject;

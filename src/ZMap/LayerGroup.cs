@@ -37,11 +37,17 @@ public class LayerGroup
             return layerGroup;
         }
 
-        foreach (var layer in Layers)
+        try
         {
-            layerGroup.Layers.Add(layer.Clone());
+            foreach (var layer in Layers)
+                layerGroup.Layers.Add(layer.Clone());
+            return layerGroup;
         }
-
-        return layerGroup;
+        catch
+        {
+            foreach (var layer in layerGroup.Layers)
+                ResourceDisposal.DisposeSafely(layer.Source);
+            throw;
+        }
     }
 }

@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Index.Strtree;
@@ -14,16 +15,41 @@ namespace ZMap.Source.GDAL
     {
         /// <summary>读取栅格文件时使用的目录策略。</summary>
         public SourceFilePolicy FilePolicy { get; set; }
-        private static class DatasetPool
+        private sealed class DatasetPool
         {
-            internal static readonly ResourceCache<string, Dataset> Cache = new(
+            internal readonly SnapshotFileSet Files;
+            internal readonly ResourceCache<string, Dataset> Cache = new(
                 32,
                 TimeSpan.FromMinutes(5),
                 OperatingSystem.IsWindows()
                     ? StringComparer.OrdinalIgnoreCase
                     : StringComparer.Ordinal,
                 protectActiveResources: true);
+            private int _references = 1;
+            internal DatasetPool(string file)
+            {
+                try
+                {
+                    Files = SnapshotFileSet.Create(file, [], [".prj"], [".aux.xml", ".ovr", ".msk"]);
+                }
+                catch
+                {
+                    Cache.Dispose();
+                    throw;
+                }
+            }
+            internal void AddReference() => Interlocked.Increment(ref _references);
+            internal void Release()
+            {
+                if (Interlocked.Decrement(ref _references) == 0)
+                {
+                    try { Cache.Dispose(); }
+                    finally { Files.Dispose(); }
+                }
+            }
         }
+        private readonly DatasetPool _pool;
+        private int _disposed;
 
         /// <summary>
         /// 文件路径
@@ -39,35 +65,44 @@ namespace ZMap.Source.GDAL
         /// </summary>
         /// <param name="file"></param>
         /// <exception cref="ArgumentException"></exception>
-        public GDALSource(string file) : this(file, null)
+        public GDALSource(string file) : this(file, null, new DatasetPool(file))
         {
         }
 
-        private GDALSource(string file, SourceFilePolicy filePolicy)
+        private GDALSource(string file, SourceFilePolicy filePolicy, DatasetPool pool)
         {
-            File = file;
-            FilePolicy = filePolicy;
-            ValidateFiles();
-            if (!System.IO.File.Exists(File))
+            _pool = pool;
+            try
             {
-                throw new ArgumentException($"文件 {file} 不存在");
-            }
-
-            Type = Path.GetExtension(file);
-
-            using var datasetLease = DatasetPool.Cache.Acquire(File, f =>
-            {
-                var dataset = Gdal.OpenShared(f, Access.GA_ReadOnly);
-                if (dataset == null)
+                File = file;
+                FilePolicy = filePolicy;
+                ValidateFiles();
+                if (!System.IO.File.Exists(File))
                 {
-                    throw new InvalidOperationException($"无法打开栅格文件 {f}");
+                    throw new ArgumentException($"文件 {file} 不存在");
                 }
 
-                return dataset;
-            });
+                Type = Path.GetExtension(file);
 
-            var dataset = datasetLease.Resource;
-            Metadata = CreateMetadata(dataset);
+                using var datasetLease = _pool.Cache.Acquire(_pool.Files.File, f =>
+                {
+                    var dataset = Gdal.Open(f, Access.GA_ReadOnly);
+                    if (dataset == null)
+                    {
+                        throw new InvalidOperationException($"无法打开栅格文件 {f}");
+                    }
+
+                    return dataset;
+                });
+
+                var dataset = datasetLease.Resource;
+                Metadata = CreateMetadata(dataset);
+            }
+            catch
+            {
+                _pool.Release();
+                throw;
+            }
         }
 
         private static RasterMetadata CreateMetadata(Dataset dataset)
@@ -134,9 +169,9 @@ namespace ZMap.Source.GDAL
 
             var (xOff, yOff, xSize, ySize) = GroundToImage(extent);
 
-            using var datasetLease = DatasetPool.Cache.Acquire(
-                File,
-                static filePath => Gdal.OpenShared(filePath, Access.GA_ReadOnly)
+            using var datasetLease = _pool.Cache.Acquire(
+                _pool.Files.File,
+                static filePath => Gdal.Open(filePath, Access.GA_ReadOnly)
                     ?? throw new InvalidOperationException($"无法打开栅格文件 {filePath}"));
             var ds = datasetLease.Resource;
             var result = Enumerable
@@ -177,7 +212,8 @@ namespace ZMap.Source.GDAL
         public override ISource Clone()
         {
             ValidateFiles();
-            return new GDALSource(File, FilePolicy)
+            _pool.AddReference();
+            return new GDALSource(File, FilePolicy, _pool)
             {
                 Key = Key,
                 Name = Name,
@@ -188,7 +224,10 @@ namespace ZMap.Source.GDAL
 
         public override void Dispose()
         {
-            Metadata?.Dispose();
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            try { Metadata?.Dispose(); }
+            finally { _pool.Release(); }
         }
 
         public override string ToString()

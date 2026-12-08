@@ -17,12 +17,13 @@ namespace ZServer.Store;
 /// </summary>
 public class GridSetStore : IGridSetStore
 {
-    private static readonly ConcurrentDictionary<string, GridSet> Cache = new();
+    private readonly ConcurrentDictionary<string, GridSet> Cache = new();
 
     public Task RefreshAsync(List<JObject> configurations)
     {
         var existKeys = Cache.Keys.ToList();
         var keys = new List<string>();
+        var configuredNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var configuration in configurations)
         {
             var sections = configuration.SelectToken("gridSets");
@@ -30,10 +31,14 @@ public class GridSetStore : IGridSetStore
             {
                 continue;
             }
+            if (sections is not JObject)
+                throw new ArgumentException("gridSets must be an object.");
 
             foreach (var section in sections.Children<JProperty>())
             {
                 var name = section.Name;
+                if (string.IsNullOrWhiteSpace(name) || section.Value is not JObject || !configuredNames.Add(name))
+                    throw new ArgumentException($"Invalid or duplicate grid set '{name}'.");
 
                 var entity = section.Value.ToObject<GridSetEntity>();
 
@@ -43,7 +48,7 @@ public class GridSetStore : IGridSetStore
                     throw new Exception("SRID is not exists or supported");
                 }
 
-                if (entity.Extent.Length != 4)
+                if (entity.Extent == null || entity.Extent.Length != 4)
                 {
                     throw new ArgumentException("GridSet extent should be 4 numbers");
                 }

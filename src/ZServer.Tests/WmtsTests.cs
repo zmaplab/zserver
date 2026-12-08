@@ -72,7 +72,7 @@ public class WmtsTests(WebApplicationFactoryFixture fixture)
         Assert.Equal(hash2, hash1);
     }
 
-    private const string CapabilitiesXml = """
+    internal const string CapabilitiesXml = """
                                            <?xml version="1.0" encoding="UTF-8"?>
                                            <Capabilities
                                                xsi:schemaLocation="http://www.opengis.net/wmts/1.0 http://schemas.opengis.net/wmts/1.0.0/wmtsGetCapabilities_response.xsd"

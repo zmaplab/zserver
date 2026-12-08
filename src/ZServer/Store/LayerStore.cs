@@ -20,14 +20,14 @@ public class LayerStore(
     IResourceGroupStore resourceGroupStore,
     ISourceStore sourceStore,
     ISldStore sldStore)
-    : ILayerStore
+    : ILayerStore, IDisposable
 {
     private static readonly ConcurrentDictionary<Type, List<PropertyInfo>> PropertyCache =
         new();
 
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<LayerStore>());
 
-    private static ConcurrentDictionary<string, Layer> _cache = new();
+    private ConcurrentDictionary<string, Layer> _cache = new();
 
     public async Task RefreshAsync(List<JObject> configurations)
     {
@@ -47,35 +47,61 @@ public class LayerStore(
         }
         var next = new ConcurrentDictionary<string, Layer>();
 
-        foreach (var configuration in configurations)
+        try
         {
-            var sections = configuration.SelectToken("layers");
-            if (sections == null)
+            foreach (var configuration in configurations)
             {
-                continue;
-            }
-
-            foreach (var section in sections.Children<JProperty>())
-            {
-                var name = section.Name;
-                var resourceGroupName = section.Value["resourceGroup"]?.ToObject<string>();
-
-                var resourceGroup = string.IsNullOrWhiteSpace(resourceGroupName)
-                    ? null
-                    : await resourceGroupStore.FindAsync(resourceGroupName);
-
-                var layer = await BindLayerAsync(name, section.Value as JObject, resourceGroup, sheetDefinitions);
-                if (layer == null)
+                var sections = configuration.SelectToken("layers");
+                if (sections == null)
                 {
                     continue;
                 }
+                if (sections is not JObject)
+                    throw new ArgumentException("layers must be an object.");
 
-                if (!next.TryAdd(name, layer))
-                    throw new ArgumentException($"Duplicate layer '{name}'.");
+                foreach (var section in sections.Children<JProperty>())
+                {
+                    var name = section.Name;
+                    if (string.IsNullOrWhiteSpace(name) || section.Value is not JObject)
+                        throw new ArgumentException($"Invalid layer '{name}'.");
+                    var resourceGroupName = section.Value["resourceGroup"]?.ToObject<string>();
+
+                    var resourceGroup = string.IsNullOrWhiteSpace(resourceGroupName)
+                        ? null
+                        : await resourceGroupStore.FindAsync(resourceGroupName);
+                    if (!string.IsNullOrWhiteSpace(resourceGroupName) && resourceGroup == null)
+                        throw new ArgumentException($"Layer '{name}' references missing resource group '{resourceGroupName}'.");
+
+                    var layer = await BindLayerAsync(name, section.Value as JObject, resourceGroup, sheetDefinitions);
+                    if (layer == null)
+                    {
+                        continue;
+                    }
+
+                    if (!next.TryAdd(name, layer))
+                    {
+                        ResourceDisposal.DisposeSafely(layer.Source);
+                        throw new ArgumentException($"Duplicate layer '{name}'.");
+                    }
+                }
             }
+        }
+        catch
+        {
+            foreach (var layer in next.Values)
+                ResourceDisposal.DisposeSafely(layer.Source);
+            throw;
         }
 
         Volatile.Write(ref _cache, next);
+    }
+
+    /// <summary>释放配置图层持有的数据源。</summary>
+    public void Dispose()
+    {
+        foreach (var layer in _cache.Values)
+            ResourceDisposal.DisposeSafely(layer.Source);
+        _cache.Clear();
     }
 
     // public async Task Refresh(IEnumerable<IConfiguration> configurations)
@@ -129,6 +155,7 @@ public class LayerStore(
         var layer = await FindAsync(layerName);
         if (layer == null || layer.ResourceGroup?.Name != resourceGroupName)
         {
+            ResourceDisposal.DisposeSafely(layer?.Source);
             return null;
         }
 
@@ -137,8 +164,19 @@ public class LayerStore(
 
     public ValueTask<List<Layer>> GetAllAsync()
     {
-        var items = Volatile.Read(ref _cache).Values.Select(x => x.Clone()).ToList();
-        return new ValueTask<List<Layer>>(items);
+        var items = new List<Layer>();
+        try
+        {
+            foreach (var layer in Volatile.Read(ref _cache).Values)
+                items.Add(layer.Clone());
+            return new ValueTask<List<Layer>>(items);
+        }
+        catch
+        {
+            foreach (var layer in items)
+                ResourceDisposal.DisposeSafely(layer.Source);
+            throw;
+        }
     }
 
     public ValueTask<List<Layer>> GetListAsync(string resourceGroup)
@@ -149,15 +187,21 @@ public class LayerStore(
             return new ValueTask<List<Layer>>(result);
         }
 
-        foreach (var value in Volatile.Read(ref _cache).Values)
+        try
         {
-            if (value.ResourceGroup?.Name == resourceGroup)
+            foreach (var value in Volatile.Read(ref _cache).Values)
             {
-                result.Add(value.Clone());
+                if (value.ResourceGroup?.Name == resourceGroup)
+                    result.Add(value.Clone());
             }
+            return new ValueTask<List<Layer>>(result);
         }
-
-        return new ValueTask<List<Layer>>(result);
+        catch
+        {
+            foreach (var layer in result)
+                ResourceDisposal.DisposeSafely(layer.Source);
+            throw;
+        }
     }
 
     // private async Task<Layer> BindLayerAsync(IConfigurationSection section,
@@ -202,7 +246,9 @@ public class LayerStore(
             return null;
         }
 
-        var source = sourceOrigin.Clone();
+        var source = sourceOrigin;
+        try
+        {
         var styleGroups = await RestoreStyleGroupsAsync(section, name);
         var extent = section["extent"]?.ToObject<double[]>();
         Envelope envelope = null;
@@ -242,6 +288,12 @@ public class LayerStore(
         else if (section["defaultStyle"] != null)
             throw new ArgumentException($"Layer '{name}' specifies defaultStyle without availableStyles.");
         return layer;
+        }
+        catch
+        {
+            ResourceDisposal.DisposeSafely(source);
+            throw;
+        }
     }
 
     // private async Task<List<StyleGroup>> RestoreStyleGroupsAsync(IConfigurationSection section)
@@ -371,6 +423,8 @@ public class LayerStore(
             throw new ArgumentException($"layers.{name}.source: referenced source does not exist.");
         }
 
+        try
+        {
         source.Key = name;
         var properties = PropertyCache.GetOrAdd(source.GetType(), t =>
         {
@@ -443,5 +497,11 @@ public class LayerStore(
             }
         }
         return source;
+        }
+        catch
+        {
+            ResourceDisposal.DisposeSafely(source);
+            throw;
+        }
     }
 }

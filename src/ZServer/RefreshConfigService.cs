@@ -1,114 +1,159 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Security.Cryptography;
+using System.Text;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using ZMap.Store;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using ZServer.Store;
+using ZMap.Source;
 
 namespace ZServer;
 
-public class RefreshConfigService(
-    IServiceProvider serviceProvider)
-    : BackgroundService
+/// <summary>在启动前发布首版配置，并在后台串行刷新完整配置图。</summary>
+public class RefreshConfigService(IServiceProvider serviceProvider) : BackgroundService
 {
-    private static readonly SemaphoreSlim RefreshLock = new(1, 1);
-    /// <summary>在主机启动前加载并验证首次配置。</summary>
-    /// <param name="cancellationToken">取消启动。</param>
-    /// <returns>配置验证和后台服务启动任务。</returns>
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private string _lastPublishedHash;
+
+    /// <summary>验证并发布首版配置，失败时阻止主机启动。</summary>
+    /// <param name="cancellationToken">启动取消信号。</param>
+    /// <returns>启动任务。</returns>
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        var logger = serviceProvider.GetRequiredService<ILogger<RefreshConfigService>>();
         var provider = serviceProvider.GetRequiredService<IJsonStoreProvider>();
         provider.Check();
-        cancellationToken.ThrowIfCancellationRequested();
-        await RefreshAsync(provider, logger);
+        await RefreshAsync(provider, serviceProvider.GetRequiredService<ILogger<RefreshConfigService>>(), cancellationToken);
         await base.StartAsync(cancellationToken);
     }
 
+    /// <summary>周期性构建候选配置，失败时保留当前版本。</summary>
+    /// <param name="stoppingToken">停止信号。</param>
+    /// <returns>后台刷新任务。</returns>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var logger = serviceProvider.GetRequiredService<ILogger<RefreshConfigService>>();
-        var configurationProvider = serviceProvider.GetRequiredService<IJsonStoreProvider>();
-        configurationProvider.Check();
-
-        var logged = false;
+        var provider = serviceProvider.GetRequiredService<IJsonStoreProvider>();
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RefreshAsync(configurationProvider, logger);
-                if (!logged)
-                {
-                    logger.LogInformation("刷新配置完成");
-                    logged = true;
-                }
-                else
-                {
-                    logger.LogDebug("刷新配置完成");
-                }
+                await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                await RefreshAsync(provider, logger, stoppingToken);
             }
-            catch (Exception e)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                logger.LogError(e, "加载配置失败");
+                break;
             }
-
-            await Task.Delay(10000, stoppingToken);
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "加载候选配置失败，继续使用当前版本");
+            }
         }
     }
 
-    public async Task RefreshAsync(IJsonStoreProvider jsonStoreProvider, ILogger logger)
+    /// <summary>读取配置并发布完整候选图。</summary>
+    /// <param name="jsonStoreProvider">配置来源。</param>
+    /// <param name="logger">刷新日志。</param>
+    /// <param name="cancellationToken">取消信号。</param>
+    /// <returns>刷新任务。</returns>
+    /// <exception cref="InvalidOperationException">配置来源没有返回配置。</exception>
+    public async Task RefreshAsync(IJsonStoreProvider jsonStoreProvider, ILogger logger,
+        CancellationToken cancellationToken = default)
     {
-        await RefreshLock.WaitAsync();
+        ArgumentNullException.ThrowIfNull(jsonStoreProvider);
+        ArgumentNullException.ThrowIfNull(logger);
+        await _refreshGate.WaitAsync(cancellationToken);
         try
         {
-            await RefreshCoreAsync(jsonStoreProvider, logger);
+            var configurations = await jsonStoreProvider.GetConfigurationAsync()
+                ?? throw new InvalidOperationException("Configuration provider returned no configuration.");
+            cancellationToken.ThrowIfCancellationRequested();
+            var json = new JArray(configurations).ToString(Formatting.None);
+            var snapshots = serviceProvider.GetRequiredService<ConfigurationSnapshots>();
+            var sldFiles = snapshots.CaptureSldFiles();
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            digest.AppendData(Encoding.UTF8.GetBytes(json));
+            if (sldFiles != null)
+                foreach (var file in sldFiles)
+                {
+                    var name = Encoding.UTF8.GetBytes(file.Key);
+                    digest.AppendData(BitConverter.GetBytes(name.Length));
+                    digest.AppendData(name);
+                    digest.AppendData(BitConverter.GetBytes(file.Value.Length));
+                    digest.AppendData(file.Value);
+                }
+            await AppendSourceFilesAsync(digest, configurations, cancellationToken);
+            var hash = Convert.ToHexString(digest.GetHashAndReset());
+            if (hash == _lastPublishedHash)
+                return;
+            await snapshots.PublishAsync(configurations, sldFiles, cancellationToken);
+            _lastPublishedHash = hash;
+            logger.LogDebug("配置快照发布完成");
         }
         finally
         {
-            RefreshLock.Release();
+            _refreshGate.Release();
         }
     }
 
-    private async Task RefreshCoreAsync(IJsonStoreProvider jsonStoreProvider, ILogger logger)
+    // 文件内容进入刷新指纹，避免相同路径替换后被误判为未变。
+    private static async Task AppendSourceFilesAsync(IncrementalHash digest, List<JObject> configurations,
+        CancellationToken cancellationToken)
     {
-        var configurations = await jsonStoreProvider.GetConfigurationAsync();
-        if (configurations != null)
+        var security = configurations.Select(configuration => configuration["sourceSecurity"])
+            .OfType<JObject>().LastOrDefault();
+        var roots = security?["allowedFileRoots"]?.ToObject<string[]>() ?? [Directory.GetCurrentDirectory()];
+        var policy = new SourceFilePolicy(roots);
+        foreach (var configuration in configurations)
         {
-            using var scope = serviceProvider.CreateScope();
-            var gridSetStore = scope.ServiceProvider.GetRequiredService<IGridSetStore>();
-            await gridSetStore.RefreshAsync(configurations);
-            var sourceStore = scope.ServiceProvider.GetRequiredService<ISourceStore>();
-            await sourceStore.RefreshAsync(configurations);
-            try
+            if (configuration["sources"] is not JObject sources) continue;
+            foreach (var property in sources.Properties())
             {
-                var styleGroupStore = scope.ServiceProvider.GetRequiredService<IStyleGroupStore>();
-                await styleGroupStore.RefreshAsync(configurations);
+                if (property.Value is not JObject definition ||
+                    definition.GetValue("provider", StringComparison.OrdinalIgnoreCase)?.Type != JTokenType.String)
+                    continue;
+                var type = Type.GetType(definition.GetValue("provider", StringComparison.OrdinalIgnoreCase)!.Value<string>());
+                if (type == null || !typeof(IFilePolicySource).IsAssignableFrom(type)) continue;
+                var file = definition.GetValue("file", StringComparison.OrdinalIgnoreCase)?.Value<string>();
+                if (string.IsNullOrWhiteSpace(file)) continue;
+                var paths = new List<string> { file };
+                if (type.Name == "ShapeFileSource")
+                    paths.AddRange(new[] { ".dbf", ".shx", ".prj" }.Select(extension => Path.ChangeExtension(file, extension)));
+                else if (type.Name == "GDALSource")
+                {
+                    paths.Add(Path.ChangeExtension(file, ".prj"));
+                    paths.AddRange(new[] { ".aux.xml", ".ovr", ".msk" }.Select(suffix => file + suffix));
+                }
+                foreach (var candidate in paths)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var path = policy.Validate(candidate);
+                    var encoded = Encoding.UTF8.GetBytes(path);
+                    digest.AppendData(BitConverter.GetBytes(encoded.Length));
+                    digest.AppendData(encoded);
+                    if (!File.Exists(path))
+                    {
+                        digest.AppendData([0]);
+                        continue;
+                    }
+                    digest.AppendData([1]);
+                    var before = new FileInfo(path);
+                    var stamp = (before.Length, before.LastWriteTimeUtc);
+                    await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                        81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                    digest.AppendData(await SHA256.HashDataAsync(stream, cancellationToken));
+                    var after = new FileInfo(path);
+                    if (!after.Exists || (after.Length, after.LastWriteTimeUtc) != stamp)
+                        throw new IOException($"sources.{property.Name}.file: source changed while reading.");
+                }
             }
-            catch (Exception e)
-            {
-                logger.LogError("加载样式失败: {Exception}", e);
-                throw;
-            }
-
-            try
-            {
-                var sldStore = scope.ServiceProvider.GetRequiredService<ISldStore>();
-                await sldStore.RefreshAsync(configurations);
-            }
-            catch (Exception e)
-            {
-                logger.LogError("加载 SLD 样式失败: {Exception}", e);
-                throw;
-            }
-
-            var resourceGroupStore = scope.ServiceProvider.GetRequiredService<IResourceGroupStore>();
-            await resourceGroupStore.RefreshAsync(configurations);
-            var layerStore = scope.ServiceProvider.GetRequiredService<ILayerStore>();
-            await layerStore.RefreshAsync(configurations);
-            var layerGroupStore = scope.ServiceProvider.GetRequiredService<ILayerGroupStore>();
-            await layerGroupStore.RefreshAsync(configurations);
         }
     }
 }

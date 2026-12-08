@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -18,10 +19,118 @@ namespace ZMap.Source.Postgre;
 public sealed class PostgreSource(string connectionString) : SpatialDatabaseSource(connectionString), IValidatedSource
 {
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<PostgreSource>);
-    private static readonly ResourceCache<(string ProfileId, string ConnectionString), NpgsqlDataSource> DataSourceCache = new(
-        32,
-        TimeSpan.FromMinutes(30),
-        protectActiveResources: true);
+    private readonly SharedPools _pools = new();
+    private int _disposed;
+
+    // 同一配置图中的克隆共享池；最后一个克隆释放时同步关闭所有数据源。
+    private sealed class SharedPools
+    {
+        internal readonly ResourceCache<(string ProfileId, string ConnectionString), NpgsqlDataSource> Cache =
+            new(32, TimeSpan.FromMinutes(30), protectActiveResources: true);
+        internal int References = 1;
+    }
+
+    /// <summary>连接数据库并检查发布图层依赖的表、几何列和字段。</summary>
+    /// <returns>数据集验证任务。</returns>
+    /// <exception cref="ArgumentException">数据集定义不合法。</exception>
+    /// <exception cref="InvalidOperationException">表不存在、不可读取或所需列不满足要求。</exception>
+    public override Task LoadAsync() => LoadAsync(CancellationToken.None);
+
+    /// <summary>连接并验证数据集，支持取消正在执行的网络操作。</summary>
+    /// <param name="cancellationToken">候选配置的取消信号。</param>
+    /// <returns>数据集验证任务。</returns>
+    /// <exception cref="OperationCanceledException">验证被取消。</exception>
+    /// <exception cref="ArgumentException">数据集或字段无效。</exception>
+    public override Task LoadAsync(CancellationToken cancellationToken) => LoadBatchAsync([this], cancellationToken);
+
+    /// <summary>使用一次参数化目录查询验证同一连接上的全部发布数据集。</summary>
+    /// <param name="sources">同一连接的 PostgreSQL 数据集。</param>
+    /// <param name="cancellationToken">候选配置的取消信号。</param>
+    /// <returns>批量数据集验证任务。</returns>
+    /// <exception cref="ArgumentException">批次为空或包含其他连接或驱动。</exception>
+    /// <exception cref="DatasetValidationException">指定数据集或所需字段不可用。</exception>
+    /// <exception cref="OperationCanceledException">验证被取消。</exception>
+    public override async Task LoadBatchAsync(IReadOnlyList<SpatialDatabaseSource> sources, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (sources.Count == 0 || !ReferenceEquals(sources[0], this))
+            throw new ArgumentException("The batch must begin with this source.", nameof(sources));
+        var datasets = new PostgreSource[sources.Count];
+        var relations = new string[sources.Count];
+        for (var i = 0; i < sources.Count; i++)
+        {
+            if (sources[i] is not PostgreSource source || source.ConnectionString != ConnectionString)
+                throw new ArgumentException("The batch must use the same PostgreSQL connection.", nameof(sources));
+            try { source.ValidateDefinition(true); }
+            catch (ArgumentException exception)
+            {
+                throw new DatasetValidationException(i, exception.ParamName ?? "source", "Dataset definition is invalid.");
+            }
+            datasets[i] = source;
+            relations[i] = source.Table;
+        }
+        using var lease = _pools.Cache.Acquire((ProfileId ?? "", ConnectionString), static profile =>
+        {
+            var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
+            builder.UseNetTopologySuite();
+            return builder.Build();
+        });
+        await using var connection = await lease.Resource.OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT (r.ordinality - 1)::integer, a.attname, t.typname,
+                   has_column_privilege(c.oid, a.attnum, 'SELECT')
+            FROM unnest(@relations) WITH ORDINALITY AS r(relation, ordinality)
+            LEFT JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(r.relation)
+            LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+                 AND a.attnum > 0 AND NOT a.attisdropped
+            LEFT JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+            """;
+        command.Parameters.AddWithValue("relations", relations);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var columns = new Dictionary<string, (string Type, bool Readable)>[datasets.Length];
+        for (var i = 0; i < columns.Length; i++)
+            columns[i] = new Dictionary<string, (string Type, bool Readable)>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(1))
+                columns[reader.GetInt32(0)].Add(reader.GetString(1), (reader.GetString(2), reader.GetBoolean(3)));
+        }
+        for (var i = 0; i < datasets.Length; i++)
+        {
+            var source = datasets[i];
+            var fields = columns[i];
+            if (fields.Count == 0)
+                throw new DatasetValidationException(i, nameof(Table), "Table was not found or has no columns.");
+            if (!fields.TryGetValue(source.Geometry.ToLowerInvariant(), out var geometry) || !geometry.Readable ||
+                geometry.Type is not ("geometry" or "geography"))
+                throw new DatasetValidationException(i, nameof(Geometry), "A readable geometry or geography column is required.");
+            if (!string.IsNullOrWhiteSpace(source.Where))
+                source.ValidateFixedFilterFields(fields, i);
+            if (source.Properties is { Count: > 0 })
+            {
+                foreach (var column in source.Properties.Append(source.Id))
+                    if (!fields.TryGetValue(column.ToLowerInvariant(), out var info) || !info.Readable)
+                        throw new DatasetValidationException(i, nameof(Properties), "A configured attribute column is missing or unreadable.");
+            }
+            else if (fields.Values.Any(column => !column.Readable))
+                throw new DatasetValidationException(i, nameof(Properties), "SELECT * requires read permission on every column.");
+        }
+    }
+
+    /// <summary>校验固定过滤器引用的字段存在且具有读取权限。</summary>
+    /// <param name="fields">数据库列名称、类型及读取权限。</param>
+    /// <param name="datasetIndex">批量数据集中当前数据集的索引。</param>
+    /// <exception cref="DatasetValidationException">过滤器引用的列不存在或不可读取。</exception>
+    internal void ValidateFixedFilterFields(IReadOnlyDictionary<string, (string Type, bool Readable)> fields, int datasetIndex)
+    {
+        if (string.IsNullOrWhiteSpace(Where)) return;
+        var filterFields = new HashSet<string>(StringComparer.Ordinal);
+        CompileFixedFilter(Where, new Dictionary<string, object>(), filterFields);
+        foreach (var field in filterFields)
+            if (!fields.TryGetValue(field.ToLowerInvariant(), out var info) || !info.Readable)
+                throw new DatasetValidationException(datasetIndex, nameof(Where), "A fixed filter column is missing or unreadable.");
+    }
 
     public string OverlapOperator { get; set; } = "&&";
 
@@ -93,7 +202,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
                 bbox.MinY, bbox.MaxX, bbox.MaxY, Srid);
         }
 
-        using var dataSourceLease = DataSourceCache.Acquire(
+        using var dataSourceLease = _pools.Cache.Acquire(
             (ProfileId ?? "", ConnectionString),
             static profile =>
             {
@@ -260,7 +369,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
     }
 
     // 固定过滤器只接受 AND 连接的简单比较；不支持的旧 SQL 必须显式迁移。
-    private static string CompileFixedFilter(string filter, Dictionary<string, object> parameters)
+    private static string CompileFixedFilter(string filter, Dictionary<string, object> parameters, ISet<string> fields = null)
     {
         var pattern = @"\G\s*(?<field>[a-zA-Z_][a-zA-Z0-9_$]*)\s*(?<op><>|!=|<=|>=|=|<|>)\s*(?<value>'(?:''|[^'])*'|-?\d+(?:\.\d+)?|true|false)\s*(?<next>AND\b|$)";
         var sql = new StringBuilder();
@@ -277,6 +386,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
                 throw new ArgumentException("Unsupported fixed filter; use AND-connected comparisons.");
             }
             var raw = match.Groups["value"].Value;
+            fields?.Add(match.Groups["field"].Value);
             object value = raw.StartsWith("'") ? raw[1..^1].Replace("''", "'")
                 : bool.TryParse(raw, out var boolean) ? boolean
                 : decimal.Parse(raw, CultureInfo.InvariantCulture);
@@ -407,11 +517,16 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         // };
         var clone = (PostgreSource)MemberwiseClone();
         clone.Properties = Properties == null ? null : new HashSet<string>(Properties);
+        clone._disposed = 0;
+        Interlocked.Increment(ref _pools.References);
         return clone;
     }
 
     public override void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0 &&
+            Interlocked.Decrement(ref _pools.References) == 0)
+            _pools.Cache.Dispose();
     }
 
 }

@@ -14,7 +14,7 @@ namespace ZServer.Store;
 
 public class SldStore : ISldStore
 {
-    private static ConcurrentDictionary<string, List<StyleGroup>> _cache = new();
+    private ConcurrentDictionary<string, List<StyleGroup>> _cache = new();
     private readonly string _directory;
 
     /// <summary>创建 SLD 存储，默认从工作目录下的 sld 目录加载。</summary>
@@ -34,16 +34,27 @@ public class SldStore : ISldStore
 
     public Task RefreshAsync(List<JObject> configurations)
     {
+        return RefreshCaptured(CaptureFiles());
+    }
+
+    internal IReadOnlyDictionary<string, byte[]> CaptureFiles()
+    {
+        var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         if (!Directory.Exists(_directory))
         {
-            return Task.CompletedTask;
+            return files;
         }
+        foreach (var file in Directory.GetFiles(_directory))
+            files.Add(Path.GetFileName(file), File.ReadAllBytes(file));
+        return files;
+    }
 
+    internal Task RefreshCaptured(IReadOnlyDictionary<string, byte[]> files)
+    {
         var next = new ConcurrentDictionary<string, List<StyleGroup>>();
-        var files = Directory.GetFiles(_directory);
         foreach (var file in files)
         {
-            using var stream = File.OpenRead(file);
+            using var stream = new MemoryStream(file.Value, writable: false);
             var sld = StyledLayerDescriptor.Load(stream);
             ValidateStaticParameters(sld);
             var visitor = new SldStyleVisitor();

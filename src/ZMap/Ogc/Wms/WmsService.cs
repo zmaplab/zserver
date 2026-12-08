@@ -18,6 +18,7 @@ public class WmsService(
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         string displayUrl = null;
+        List<Layer> layerList = null;
         try
         {
             var validateResult =
@@ -45,7 +46,7 @@ public class WmsService(
             }
 
             var queryResult = await layerQueryService.GetLayersAsync(layerQueries, traceIdentifier);
-            var layerList = queryResult.Layers;
+            layerList = queryResult.Layers;
             if (queryResult.FetchCount == 0 || layerList.Count == 0 || layerList.Count != queryResult.FetchCount)
             {
                 Logger.Value.LogWarning("[{TraceIdentifier}] 图层 {Layer} 中存在缺失图层", traceIdentifier, layers);
@@ -96,6 +97,12 @@ public class WmsService(
             Logger.Value.LogError(e, "请求 {Url} 失败", displayUrl);
             return new MapResult(Stream.Null, "InternalError", e.Message);
         }
+        finally
+        {
+            if (layerList != null)
+                foreach (var layer in layerList)
+                    ResourceDisposal.DisposeSafely(layer.Source);
+        }
     }
 
     /// <summary>优先使用客户端提供的比例尺，否则计算请求范围中心的地面比例尺。</summary>
@@ -128,6 +135,7 @@ public class WmsService(
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         string displayUrl = null;
+        List<Layer> layerList = null;
         try
         {
             var validateResult =
@@ -149,7 +157,7 @@ public class WmsService(
                 layerQueries.Add(new LayerQuery(layer.ResourceGroup, layer.Layer, null));
             }
 
-            var layerList = (await layerQueryService.GetLayersAsync(layerQueries, traceIdentifier)).Layers;
+            layerList = (await layerQueryService.GetLayersAsync(layerQueries, traceIdentifier)).Layers;
             var featureCollection = await GetFeatureInfoAsync(layerList, featureCount, srs,
                 validateResult.Parameters.Envelope,
                 width, height, x, y);
@@ -170,6 +178,12 @@ public class WmsService(
             displayUrl ??= GetFeatureInfoDisplayUrl(traceIdentifier, layers, srs, bbox, width, height, infoFormat);
             Logger.Value.LogError(e, "请求 {Url} 失败", displayUrl);
             return new GetFeatureInfoResult(null, "InternalError", e.Message);
+        }
+        finally
+        {
+            if (layerList != null)
+                foreach (var layer in layerList)
+                    ResourceDisposal.DisposeSafely(layer.Source);
         }
     }
 

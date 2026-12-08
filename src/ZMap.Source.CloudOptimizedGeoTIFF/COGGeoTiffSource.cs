@@ -27,6 +27,15 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
     // private static readonly Dictionary<string, Tiff> OpenedTiffDict = new();
 
     private readonly string _file;
+    private SnapshotState _snapshot;
+    private int _disposed;
+
+    private sealed class SnapshotState(SnapshotFileSet files)
+    {
+        public readonly SnapshotFileSet Files = files;
+        public TIFF Tiff;
+        public int References = 1;
+    }
     public string Key { get; set; }
     public string Name { get; set; }
     public int Srid { get; set; }
@@ -52,59 +61,25 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
     public Task LoadAsync()
     {
         FilePolicy?.Validate(_file);
-        if (GridSet != null)
+        if (_snapshot != null) return Task.CompletedTask;
+        var state = new SnapshotState(SnapshotFileSet.Create(_file, [], []));
+        try
         {
-            return Task.CompletedTask;
-        }
-
-        var tuple = Cache.GetOrCreate($"{_file}_COGGeoTiffSource", entry =>
-        {
-            if (!File.Exists(_file))
-            {
-                throw new FileNotFoundException($"Source file '{_file}' was not found.");
-            }
-
-            using var stream = File.OpenRead(_file);
-            // using var stream2 = File.OpenRead(_file);
-
-            // var tuple2 = LibTiffUtility.ReadTiffInfo(stream2);
+            using var stream = File.OpenRead(state.Files.File);
             var tuple = TIFFUtility.ReadTiffInfo(stream);
-            // if (!tiff.IsTiled())
-            // {
-            //     throw new ArgumentException("文件不是 COG 文件");
-            // }
-            // var rowsPerStripFieldValue = tiff.GetField(TiffTag.ROWSPERSTRIP)?.ElementAtOrDefault(0);
-            // var rowsPerStrip = rowsPerStripFieldValue?.ToInt() ?? 0;
-            // if (rowsPerStrip > 0)
-            // {
-            //     throw new ArgumentException("文件不是 COG 文件");
-            // }
-
-            var path = Utility.GetTiffPath(_file, "0", 0, 0);
-            var directory = Path.GetDirectoryName(path.FullPath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                if (!Directory.Exists(directory))
-                {
-                    Directory.CreateDirectory(directory);
-                }
-            }
-
-            entry.SetValue(tuple);
-            entry.SetAbsoluteExpiration(TimeSpan.FromMinutes(30));
-            return tuple;
-        });
-
-        GridSet = tuple.GridSet;
-        if (GridSet == null)
-        {
-            throw new ArgumentException("无法获取栅格配置信息");
+            GridSet = tuple.GridSet ?? throw new ArgumentException("无法获取栅格配置信息");
+            state.Tiff = tuple.Tiff;
+            CoordinateSystem = tuple.CoordinateSystem;
+            Srid = GridSet.SRID;
+            Envelope = GridSet.Extent;
+            MaxZoom = tuple.MaxZoom;
+            _snapshot = state;
         }
-
-        CoordinateSystem = tuple.CoordinateSystem;
-        Srid = GridSet.SRID;
-        Envelope = tuple.GridSet.Extent;
-        MaxZoom = tuple.MaxZoom;
+        catch
+        {
+            state.Files.Dispose();
+            throw;
+        }
 
         return Task.CompletedTask;
     }
@@ -131,7 +106,7 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
             return null;
         }
 
-        var tuple = Utility.GetTiffPath(_file, matrix, row, col);
+        var tuple = Utility.GetTiffPath(_snapshot.Files.File, matrix, row, col);
 
 #if !DEBUG
         if (File.Exists(tuple.FullPath))
@@ -181,14 +156,11 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
         //     LibTiffUtility.FlipImageVertically(tileBuffer1, GridSet.TileWidth, GridSet.TileHeight);
         // }
 
-        using var mapping = MemoryMappedFileCache.Shared.Acquire(_file);
+        using var mapping = _snapshot.Files.Mappings.Acquire(_snapshot.Files.File);
         using var accessor = mapping.CreateViewAccessor();
         var byteAccessor = new MemoryMappedViewByteAccessor(accessor);
 
-        var metadata =
-            Cache.Get<(TIFF Tiff, GridSet GridSet, CoordinateSystem CoordinateSystem, int MaxZoom )>(
-                $"{_file}_COGGeoTiffSource");
-        var tiff = metadata.Tiff;
+        var tiff = _snapshot.Tiff;
         var ifd = tiff.ImageFileDirectories.ElementAt(tileNumber);
         var bytes = await tiff.GetBytesAsync(byteAccessor, tileNumber, col, row);
         int[] tileBuffer;
@@ -264,10 +236,26 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
 
     public ISource Clone()
     {
-        return (ISource)MemberwiseClone();
+        var clone = (COGGeoTiffSource)MemberwiseClone();
+        clone._disposed = 0;
+        if (_snapshot != null) Interlocked.Increment(ref _snapshot.References);
+        return clone;
     }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0 || _snapshot == null ||
+            Interlocked.Decrement(ref _snapshot.References) != 0)
+            return;
+        var cache = Utility.GetTiffPath(_snapshot.Files.File, "0", 0, 0);
+        try
+        {
+            var directory = Path.GetDirectoryName(cache.FullPath);
+            if (directory != null && Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+        finally
+        {
+            _snapshot.Files.Dispose();
+        }
     }
 }

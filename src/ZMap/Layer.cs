@@ -262,23 +262,32 @@ public partial class Layer : IVisibleLimit
             styleGroups.Add(styleGroup.Clone());
         }
 
-        var layer = new Layer(ResourceGroup, Services, Name, Source.Clone(), styleGroups, Envelope)
+        var source = Source.Clone();
+        try
         {
-            ResourceId = ResourceId,
-            MinZoom = MinZoom,
-            MaxZoom = MaxZoom,
-            ZoomUnit = ZoomUnit,
-            Enabled = Enabled,
-            Buffers = Buffers
-        };
-        foreach (var sheet in _alternativeStyles)
-            layer.PublishStyle(new StyleSheet(sheet.Rules.Select(rule => rule.Clone()).ToList(),
-                sheet.Id, sheet.Name, sheet.Description));
-        if (_configuredStyles != null)
-            layer.ConfigureStyles(_configuredStyles.Select(sheet => new StyleSheet(
-                sheet.Rules.Select(rule => rule.Clone()).ToList(), sheet.Id, sheet.Name, sheet.Description)),
-                _configuredDefaultStyleId);
-        return layer;
+            var layer = new Layer(ResourceGroup, Services, Name, source, styleGroups, Envelope)
+            {
+                ResourceId = ResourceId,
+                MinZoom = MinZoom,
+                MaxZoom = MaxZoom,
+                ZoomUnit = ZoomUnit,
+                Enabled = Enabled,
+                Buffers = Buffers
+            };
+            foreach (var sheet in _alternativeStyles)
+                layer.PublishStyle(new StyleSheet(sheet.Rules.Select(rule => rule.Clone()).ToList(),
+                    sheet.Id, sheet.Name, sheet.Description));
+            if (_configuredStyles != null)
+                layer.ConfigureStyles(_configuredStyles.Select(sheet => new StyleSheet(
+                    sheet.Rules.Select(rule => rule.Clone()).ToList(), sheet.Id, sheet.Name, sheet.Description)),
+                    _configuredDefaultStyleId);
+            return layer;
+        }
+        catch
+        {
+            ResourceDisposal.DisposeSafely(source);
+            throw;
+        }
     }
 
     // public void ClearEnvironments()

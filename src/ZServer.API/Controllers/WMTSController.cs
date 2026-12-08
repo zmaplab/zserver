@@ -57,24 +57,6 @@ public class WMTSController(
         logger.LogDebug("[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
             HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, tileCol, tileRow);
 
-#if !DEBUG
-        if (System.IO.File.Exists(tuple.FullPath))
-        {
-            if (EnvironmentVariables.EnableSensitiveDataLogging)
-            {
-                var displayUrl =
-                    $"[{HttpContext.TraceIdentifier}] LAYERS={layers}&STYLES={style}&FORMAT={format}&TILEMATRIXSET={tileMatrixSet}&TILEMATRIX={tileMatrix}&TILEROW={tileRow}&TILECOL={tileCol}";
-                logger.LogInformation("[{TraceIdentifier}] {Url}, CACHED", HttpContext.TraceIdentifier, displayUrl);
-            }
-
-            await using var stream = System.IO.File.OpenRead(tuple.FullPath);
-            HttpContext.Response.ContentType = format;
-            HttpContext.Response.ContentLength = stream.Length;
-            await stream.CopyToAsync(HttpContext.Response.Body, (int)stream.Length);
-            return;
-        }
-#endif
-
         // 同一个 Grid 使用同一个对象进行管理， 保证缓存文件在同一个 Silo 目录下
         var grain = clusterClient.GetGrain<IWMTSGrain>(tuple.IntervalPath);
 

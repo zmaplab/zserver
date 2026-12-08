@@ -28,6 +28,10 @@ public static class Cache
         // }
     }
 
+    /// <summary>移除不再由任何快照持有的缓存项。</summary>
+    /// <param name="key">需要移除的缓存键。</param>
+    public static void Remove(string key) => MemoryCache.Remove(key);
+
     public static async Task<TItem> GetOrCreateAsync<TItem>(string key, Func<ICacheEntry, Task<TItem>> valueFactory)
     {
         // comments: 应该是不需要 lock 的，但可能会产生多次创建

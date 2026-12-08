@@ -28,8 +28,11 @@ public class LayerQueryService(
         var list = new List<Layer>();
         var queryIndices = new List<int>();
         var hashSet = new HashSet<string>();
+        var owned = new HashSet<Layer>(ReferenceEqualityComparer.Instance);
 
         var count = 0;
+        try
+        {
         for (var i = 0; i < queryLayerRequests.Count; ++i)
         {
             var layerQuery = queryLayerRequests[i];
@@ -38,6 +41,7 @@ public class LayerQueryService(
                 var layer = await layerStore.FindAsync(layerQuery.Layer);
                 if (layer != null)
                 {
+                    owned.Add(layer);
                     await SetStyle(layer, layerQuery.Style);
                     if (TryAdd(hashSet, list, layer))
                     {
@@ -59,6 +63,8 @@ public class LayerQueryService(
             if (layerGroup != null)
             {
                 foreach (var layer in layerGroup.Layers)
+                    owned.Add(layer);
+                foreach (var layer in layerGroup.Layers)
                 {
                     await SetStyle(layer, layerQuery.Style);
                     if (TryAdd(hashSet, list, layer))
@@ -76,6 +82,7 @@ public class LayerQueryService(
                 var layer = await layerStore.FindAsync(layerQuery.ResourceGroup, layerQuery.Layer);
                 if (layer != null)
                 {
+                    owned.Add(layer);
                     await SetStyle(layer, layerQuery.Style);
                     if (TryAdd(hashSet, list, layer))
                     {
@@ -95,7 +102,16 @@ public class LayerQueryService(
             }
         }
 
-        return new LayerQueryResult(list, count, queryIndices);
+        var result = new LayerQueryResult(list, count, queryIndices);
+        foreach (var layer in list)
+            owned.Remove(layer);
+        return result;
+        }
+        finally
+        {
+            foreach (var layer in owned)
+                ResourceDisposal.DisposeSafely(layer.Source);
+        }
     }
 
     private async Task SetStyle(Layer layer, string styleName)

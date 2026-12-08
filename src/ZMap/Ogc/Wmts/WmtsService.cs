@@ -18,6 +18,7 @@ public class WmtsService(
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         string displayUrl = null;
+        List<Layer> layerList = null;
 
         try
         {
@@ -49,8 +50,9 @@ public class WmtsService(
             }
 
             var bordered = arguments.TryGetValue("Bordered", out var b) && (bool)b;
+            var version = arguments.TryGetValue("ConfigurationVersion", out var v) ? v as string : null;
             var tuple = Utility.GetWmtsPath(layers, zFilter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
-                bordered, styles);
+                bordered, styles, version);
             if (string.IsNullOrEmpty(tuple.FullPath))
             {
                 displayUrl = GetTileDisplayUrl(traceIdentifier, layers, styles, format, tileMatrixSet, tileMatrix,
@@ -59,20 +61,6 @@ public class WmtsService(
                 return new MapResult(Stream.Null, "WMTSKeyIsEmpty",
                     "wmts key is empty");
             }
-
-#if !DEBUG
-            if (File.Exists(tuple.FullPath))
-            {
-                if (EnvironmentVariables.EnableSensitiveDataLogging)
-                {
-                    displayUrl = GetTileDisplayUrl(traceIdentifier, layers, styles, format, tileMatrixSet, tileMatrix,
-                        tileRow, tileCol, zFilter);
-                    Logger.Value.LogInformation("[{TraceIdentifier}] {Url}, CACHED", traceIdentifier, displayUrl);
-                }
-
-                return new MapResult(File.OpenRead(tuple.FullPath), null, null);
-            }
-#endif
 
             var folder = Path.GetDirectoryName(tuple.FullPath);
             // TODO: 优化减小磁盘 IO
@@ -135,7 +123,7 @@ public class WmtsService(
             }
 
             var queryResult = await layerQueryService.GetLayersAsync(layerQueries, traceIdentifier);
-            var layerList = queryResult.Layers;
+            layerList = queryResult.Layers;
             if (queryResult.FetchCount == 0 || layerList.Count == 0 || layerList.Count != queryResult.FetchCount)
             {
                 Logger.Value.LogWarning("[{TraceIdentifier}] 图层 {Layer} 中存在缺失图层", traceIdentifier, layers);
@@ -158,6 +146,12 @@ public class WmtsService(
                 return new MapResult(Stream.Null, "403", "Forbidden");
             }
 
+#if !DEBUG
+            // 每次请求都必须完成全部图层授权后才能读取共享缓存。
+            if (File.Exists(tuple.FullPath))
+                return new MapResult(File.OpenRead(tuple.FullPath), null, null);
+#endif
+
             var scale = gridSetEnvelope.ScaleDenominator;
 
             var viewport = new Viewport
@@ -177,11 +171,17 @@ public class WmtsService(
                 .SetGraphicsContextFactory(graphicsServiceProvider)
                 .AddLayers(layerList);
             var image = await map.GetImageAsync(viewport, format);
-            await using var fileStream = new FileStream(tuple.FullPath, FileMode.Create, FileAccess.Write);
-            await image.CopyToAsync(fileStream);
-            image.Seek(0, SeekOrigin.Begin);
-
-            return new MapResult(image, null, null);
+            try
+            {
+                await WriteCacheAsync(tuple.FullPath, image);
+                image.Seek(0, SeekOrigin.Begin);
+                return new MapResult(image, null, null);
+            }
+            catch
+            {
+                await image.DisposeAsync();
+                throw;
+            }
         }
         catch (Exception e)
         {
@@ -189,6 +189,29 @@ public class WmtsService(
                 tileRow, tileCol, zFilter);
             Logger.Value.LogError(e, "请求 {Url} 失败", displayUrl);
             return new MapResult(Stream.Null, "InternalError", e.Message);
+        }
+        finally
+        {
+            if (layerList != null)
+                foreach (var layer in layerList)
+                    ResourceDisposal.DisposeSafely(layer.Source);
+        }
+    }
+
+    // 使用同目录临时文件，使读取者只观察到完整文件；失败时清理临时文件。
+    internal static async Task WriteCacheAsync(string path, Stream image)
+    {
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await image.CopyToAsync(output);
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
         }
     }
 

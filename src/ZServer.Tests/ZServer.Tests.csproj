@@ -36,7 +36,10 @@
         <ProjectReference Include="..\ZServer.API\ZServer.API.csproj" />
         <ProjectReference Include="..\ZServer.Interfaces\ZServer.Interfaces.csproj" />
         <ProjectReference Include="..\ZMap.Source.Postgre\ZMap.Source.Postgre.csproj" />
+        <ProjectReference Include="..\ZMap.Source.GDAL\ZMap.Source.GDAL.csproj"
+                          Condition="$([System.String]::Copy('$(NETCoreSdkRuntimeIdentifier)').EndsWith('-x64'))" />
         <ProjectReference Include="..\ZServer\ZServer.csproj" />
+        <ProjectReference Include="..\ZServer.SiloHost\ZServer.SiloHost.csproj" />
     </ItemGroup>
 
     <ItemGroup>

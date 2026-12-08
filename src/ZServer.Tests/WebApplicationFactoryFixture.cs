@@ -1,4 +1,5 @@
 using System;
+using System.Net.Http;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -21,6 +22,11 @@ public class WebApplicationFactoryFixture : IDisposable, IAsyncDisposable
                 new FileJsonStoreProvider("conf/zserver.json", NullLogger<FileJsonStoreProvider>.Instance)));
             services.RemoveAll<ISldStore>();
             services.AddScoped<ISldStore>(_ => new SldStore("sld-unconfigured-for-api-tests"));
+            services.RemoveAll<IHttpClientFactory>();
+            services.AddSingleton<IHttpClientFactory, BaseTests.FixtureHttpClientFactory>();
+            services.Replace(ServiceDescriptor.Singleton(provider => new ConfigurationSnapshots(
+                provider, () => new GridSetStore(), () => new SldStore("sld-unconfigured-for-api-tests"),
+                (_, _) => Task.CompletedTask)));
         }));
 
     public void Dispose()

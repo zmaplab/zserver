@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Threading.Tasks;
+using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
+using ProjNet.CoordinateSystems;
 using Xunit;
 using ZMap.Source;
 using ZMap.Source.Postgre;
@@ -14,6 +16,36 @@ namespace ZServer.Tests;
 /// <summary>验证数据源配置的物理连接共享、隔离与文件边界。</summary>
 public class SourceSecurityTests
 {
+    /// <summary>仅提供元数据而不能提供矢量、栅格或瓦片的驱动不能发布。</summary>
+    [Fact]
+    public async Task SourceWithoutRenderingCapabilityIsRejected()
+    {
+        var configuration = new JObject
+        {
+            ["sources"] = new JObject
+            {
+                ["incomplete"] = new JObject { ["provider"] = typeof(MetadataOnlySource).AssemblyQualifiedName }
+            }
+        };
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => new SourceStore().RefreshAsync([configuration]));
+        Assert.Contains("sources.incomplete.provider", error.Message);
+        Assert.Contains("rendering capability", error.Message);
+    }
+
+    // 只实现基础 ISource，模拟被错误注册的元数据型驱动。
+    private sealed class MetadataOnlySource : ISource
+    {
+        public MetadataOnlySource() { }
+        public string Key { get; set; }
+        public string Name { get; set; }
+        public int Srid => 4326;
+        public CoordinateSystem CoordinateSystem => null;
+        public Envelope Envelope => null;
+        public Task LoadAsync() => Task.CompletedTask;
+        public ISource Clone() => new MetadataOnlySource();
+        public void Dispose() { }
+    }
+
     /// <summary>两个数据集引用同一个连接配置，但表与字段集合独立。</summary>
     [Fact]
     public async Task ProfileSharesConnectionAndKeepsDatasetIndependent()

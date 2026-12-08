@@ -21,8 +21,6 @@ public class SocoStoreProvider(
     ILogger<SocoStoreProvider> logger)
     : IJsonStoreProvider
 {
-    private string _lastHash;
-
     private static readonly List<string> ExcludeParams =
         ["appId", "nonce", "timestamp", "sign"];
 
@@ -62,13 +60,6 @@ public class SocoStoreProvider(
         }
 
         var bytes = await response.Content.ReadAsByteArrayAsync();
-        var hash = CryptographyUtility.ComputeHash(bytes);
-        if (hash == _lastHash)
-        {
-            return null;
-        }
-
-        _lastHash = hash;
         var json = Encoding.UTF8.GetString(bytes).Replace("\uFEFF", "").Replace("\u200B", "");
 
         return Read(json);

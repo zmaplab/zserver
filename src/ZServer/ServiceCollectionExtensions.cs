@@ -72,7 +72,9 @@ public static class ServiceCollectionExtensions
         serviceCollection.TryAddScoped<IStyleGroupStore, StyleGroupStore>();
         serviceCollection.TryAddScoped<ILayerGroupStore, LayerGroupStore>();
         serviceCollection.TryAddScoped<ISldStore, SldStore>();
-        serviceCollection.AddHostedService<RefreshConfigService>();
+        serviceCollection.TryAddSingleton<ConfigurationSnapshots>();
+        serviceCollection.TryAddSingleton<RefreshConfigService>();
+        serviceCollection.AddHostedService(provider => provider.GetRequiredService<RefreshConfigService>());
         serviceCollection.AddHostedService<PreloadService>();
         serviceCollection.TryAddScoped<ILayerQueryService, LayerQueryService>();
         serviceCollection.TryAddScoped<WmsService>();

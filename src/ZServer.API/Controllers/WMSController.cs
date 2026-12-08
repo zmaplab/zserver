@@ -1,9 +1,11 @@
 ﻿using System.Collections.Generic;
+using System;
 using System.ComponentModel.DataAnnotations;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.DependencyInjection;
 using Orleans;
 using ZMap;
 using ZMap.Ogc.Wms;
@@ -17,7 +19,8 @@ namespace ZServer.API.Controllers;
 /// </summary>
 /// <param name="clusterClient"></param>
 /// <param name="options"></param>
-/// <param name="wmsService"></param>
+/// <param name="snapshots">配置版本管理器，用于本地请求固定版本。</param>
+/// <param name="services">用于创建 WMS 服务的依赖容器。</param>
 [ApiController]
 [Route("[controller]")]
 [Authorize(Policy = "default")]
@@ -25,7 +28,8 @@ namespace ZServer.API.Controllers;
 public class WMSController(
     IClusterClient clusterClient,
     IOptions<ServerOptions> options,
-    WmsService wmsService) : ControllerBase
+    ConfigurationSnapshots snapshots,
+    IServiceProvider services) : ControllerBase
 {
     // private static readonly Random Rnd = new();
 
@@ -114,6 +118,8 @@ public class WMSController(
                 }
                 else
                 {
+                    using var lease = snapshots.Acquire();
+                    var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
                     using var result = await wmsService.GetMapAsync(layers, styles, srs, bbox, width, height, format,
                         transparent, bgColor, time,
                         formatOptions, filter, new Dictionary<string, object>
@@ -155,6 +161,8 @@ public class WMSController(
                 }
                 else
                 {
+                    using var lease = snapshots.Acquire();
+                    var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
                     var result = await wmsService.GetFeatureInfoAsync(layers, srs, bbox, width, height, null,
                         featureCount, x, y,
                         new Dictionary<string, object>

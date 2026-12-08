@@ -10,7 +10,10 @@ public class UtilityTests
     public void GetWmtsPath()
     {
         var b = Utility.GetWmtsPath("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 1, true);
-        Assert.Equal("wmts/abcd/ESPG4326/14/1/1_9E99C9ED45EEBADF2C20E0A2A0DEC417.png", b.IntervalPath);
+        Assert.StartsWith("wmts" + Path.DirectorySeparatorChar, b.IntervalPath);
+        Assert.EndsWith(".png", b.IntervalPath);
+        Assert.Equal(b.IntervalPath, Utility.GetWmtsPath("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 1, true).IntervalPath);
+        Assert.NotEqual(b.IntervalPath, Utility.GetWmtsPath("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 2, true).IntervalPath);
     }
 
     [Fact]
@@ -29,6 +32,7 @@ public class UtilityTests
 
         Assert.DoesNotContain("..", path.IntervalPath);
         Assert.DoesNotContain(Path.DirectorySeparatorChar + "..", path.IntervalPath);
-        Assert.Contains("key_", path.IntervalPath);
+        Assert.DoesNotContain("group", path.IntervalPath);
+        Assert.DoesNotContain("style", path.IntervalPath);
     }
 }

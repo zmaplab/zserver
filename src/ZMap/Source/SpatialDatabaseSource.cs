@@ -1,5 +1,7 @@
 // ReSharper disable UnusedAutoPropertyAccessor.Global
 
+using System.Threading;
+
 namespace ZMap.Source;
 
 public abstract class SpatialDatabaseSource(string connectionString) : VectorSourceBase
@@ -47,6 +49,33 @@ public abstract class SpatialDatabaseSource(string connectionString) : VectorSou
     public override Task LoadAsync()
     {
         return Task.CompletedTask;
+    }
+
+    /// <summary>准备数据集元数据，并在调用方取消时中止准备。</summary>
+    /// <param name="cancellationToken">候选配置的取消信号。</param>
+    /// <returns>数据集准备任务。</returns>
+    /// <exception cref="OperationCanceledException">准备被取消。</exception>
+    public virtual Task LoadAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return LoadAsync();
+    }
+
+    /// <summary>批量准备使用相同连接的数据集；不支持批量的驱动只能接收单个数据集。</summary>
+    /// <param name="sources">同一连接的数据集，不能为空。</param>
+    /// <param name="cancellationToken">候选配置的取消信号。</param>
+    /// <returns>数据集准备任务。</returns>
+    /// <exception cref="ArgumentException">数据集列表为空或与当前驱动不匹配。</exception>
+    /// <exception cref="NotSupportedException">驱动没有实现多个数据集的批量准备。</exception>
+    /// <exception cref="OperationCanceledException">准备被取消。</exception>
+    public virtual Task LoadBatchAsync(IReadOnlyList<SpatialDatabaseSource> sources, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (sources.Count == 0 || !ReferenceEquals(sources[0], this))
+            throw new ArgumentException("The batch must begin with this source.", nameof(sources));
+        if (sources.Count != 1)
+            throw new NotSupportedException("The database provider does not support batch dataset validation.");
+        return LoadAsync(cancellationToken);
     }
 
     public override string ToString()

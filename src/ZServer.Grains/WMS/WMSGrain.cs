@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using System.Text;
 using System.Threading.Tasks;
+using System;
+using Microsoft.Extensions.DependencyInjection;
 using Orleans;
 using Orleans.Concurrency;
 using ZMap.Extensions;
@@ -15,7 +17,7 @@ namespace ZServer.Grains.WMS;
 /// </summary>
 [Reentrant]
 [StatelessWorker]
-public class WmsGrain(WmsService wmsService) : Grain, IWMSGrain
+public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider services) : Grain, IWMSGrain
 {
     public ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
         IDictionary<string, object> arguments)
@@ -48,6 +50,8 @@ public class WmsGrain(WmsService wmsService) : Grain, IWMSGrain
         int width, int height, string format, bool transparent, string bgColor, int time,
         string formatOptions, string cqlFilter, IDictionary<string, object> arguments)
     {
+        using var lease = snapshots.Acquire();
+        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
         using var result = await wmsService.GetMapAsync(layers, styles, srs, bbox, width, height, format,
             transparent, bgColor, time,
             formatOptions, cqlFilter, arguments);
@@ -67,6 +71,8 @@ public class WmsGrain(WmsService wmsService) : Grain, IWMSGrain
         string infoFormat, int featureCount,
         double x, double y, IDictionary<string, object> arguments)
     {
+        using var lease = snapshots.Acquire();
+        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
         var modeState = await wmsService.GetFeatureInfoAsync(layers, srs, bbox,
             width, height, infoFormat, featureCount,
             x, y, arguments);

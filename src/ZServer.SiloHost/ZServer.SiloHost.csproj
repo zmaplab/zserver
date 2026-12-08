@@ -28,8 +28,11 @@
 
     <ItemGroup>
         <ProjectReference Include="..\ZMap.DynamicCompiler\ZMap.DynamicCompiler.csproj" />
+        <ProjectReference Include="..\ZMap.Source.CloudOptimizedGeoTIFF\ZMap.Source.CloudOptimizedGeoTIFF.csproj" />
+        <ProjectReference Include="..\ZMap.Source.ShapeFile\ZMap.Source.ShapeFile.csproj" />
         <ProjectReference Include="..\ZMap.Source.Postgre\ZMap.Source.Postgre.csproj" />
         <ProjectReference Include="..\ZServer.Silo\ZServer.Silo.csproj" />
+        <ProjectReference Include="..\ZServer.Grains\ZServer.Grains.csproj" />
     </ItemGroup>
 
     <ItemGroup>

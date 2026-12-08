@@ -22,19 +22,20 @@ public class PreloadService(ILogger<PreloadService> logger) : IHostedService
                 string.Equals(Environment.GetEnvironmentVariable("PRE_LOAD_SHP"), "true",
                     StringComparison.InvariantCultureIgnoreCase))
             {
-                await LoadAllShapes();
+                await LoadAllShapes(cancellationToken);
                 logger.LogInformation("预加载矢量文件成功");
             }
         }, cancellationToken);
     }
 
-    private async Task LoadAllShapes()
+    private async Task LoadAllShapes(CancellationToken cancellationToken)
     {
-        await LoadDirectory(Path.Combine(AppContext.BaseDirectory, "shapes"));
+        await LoadDirectory(Path.Combine(AppContext.BaseDirectory, "shapes"), cancellationToken);
     }
 
-    private async Task LoadDirectory(string directory)
+    private async Task LoadDirectory(string directory, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!Directory.Exists(directory))
         {
             return;
@@ -45,25 +46,37 @@ public class PreloadService(ILogger<PreloadService> logger) : IHostedService
         {
             foreach (var directory1 in directories)
             {
-                await LoadDirectory(directory1);
+                await LoadDirectory(directory1, cancellationToken);
             }
         }
 
         var files = Directory.GetFiles(directory).Where(x => x.EndsWith(".shp"));
         foreach (var file in files)
         {
-            await LoadShape(file);
+            await LoadShapeAsync(file, cancellationToken);
         }
     }
 
-    private async Task LoadShape(string path)
+    /// <summary>预加载一个 ShapeFile，并在完成、失败或取消时释放其私有快照和映射。</summary>
+    /// <param name="path">待加载的 ShapeFile 路径。</param>
+    /// <param name="cancellationToken">预加载的取消信号。</param>
+    /// <param name="afterLoad">内部测试观察资源生命周期时使用的可选回调。</param>
+    /// <returns>预加载任务。</returns>
+    /// <exception cref="OperationCanceledException">预加载被取消。</exception>
+    /// <exception cref="IOException">ShapeFile 或其配套文件无法读取。</exception>
+    internal async Task LoadShapeAsync(string path, CancellationToken cancellationToken,
+        Action<ShapeFileSource> afterLoad = null)
     {
         logger.LogInformation("开始加载矢量文件: {Path}", path);
-        var shapeFileSource = new ShapeFileSource(path);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var shapeFileSource = new ShapeFileSource(path);
+        await shapeFileSource.LoadAsync();
+        afterLoad?.Invoke(shapeFileSource);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // var fullExtent = DefaultGridSets.World4326.Transform(4326, shapeFileSource.SRID);
         // ReSharper disable once UnusedVariable
-        await foreach (var feature in shapeFileSource.GetFeaturesAsync(GridSetFactory.GeographicWorld, null))
+        await foreach (var feature in shapeFileSource.GetFeaturesAsync(GridSetFactory.GeographicWorld, null, cancellationToken))
         {
         }
 

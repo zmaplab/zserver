@@ -29,7 +29,15 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
 
     private static readonly CoordinateSystemFactory CoordinateSystemFactory = new();
 
-    private readonly GeometryFactory _geometryFactory;
+    private GeometryFactory _geometryFactory;
+    private SnapshotState _snapshot;
+    private int _disposed;
+
+    private sealed class SnapshotState(SnapshotFileSet files)
+    {
+        public readonly SnapshotFileSet Files = files;
+        public int References = 1;
+    }
 
     // ReSharper disable once InconsistentNaming
     public ShapeFileSource(string file)
@@ -47,11 +55,35 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
 
     public override ISource Clone()
     {
-        return (ISource)MemberwiseClone();
+        var clone = (ShapeFileSource)MemberwiseClone();
+        clone._disposed = 0;
+        if (_snapshot != null) Interlocked.Increment(ref _snapshot.References);
+        return clone;
     }
 
     public override Task LoadAsync()
     {
+        if (_snapshot != null) return Task.CompletedTask;
+        FilePolicy?.Validate(File);
+        FilePolicy?.Validate(Path.ChangeExtension(File, ".dbf"));
+        FilePolicy?.Validate(Path.ChangeExtension(File, ".shx"));
+        FilePolicy?.Validate(Path.ChangeExtension(File, ".prj"));
+        var snapshot = new SnapshotState(SnapshotFileSet.Create(File, [".dbf", ".shx"], [".prj"]));
+        try
+        {
+            CoordinateSystem = GetCoordinateSystem(snapshot.Files.File);
+            if (CoordinateSystem != null) Srid = (int)CoordinateSystem.AuthorityCode;
+            _geometryFactory = NtsGeometryServices.Instance.CreateGeometryFactory(new PrecisionModel(), Srid);
+            using var dbase = new DbaseReader(Path.ChangeExtension(snapshot.Files.File, ".dbf"));
+            BuildSpatialIndex(snapshot);
+            _snapshot = snapshot;
+        }
+        catch
+        {
+            Cache.Remove(snapshot.Files.File);
+            snapshot.Files.Dispose();
+            throw;
+        }
         return Task.CompletedTask;
     }
 
@@ -65,6 +97,8 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
         FilePolicy?.Validate(File);
         FilePolicy?.Validate(Path.ChangeExtension(File, ".dbf"));
         FilePolicy?.Validate(Path.ChangeExtension(File, ".shx"));
+        if (_snapshot == null) await LoadAsync();
+        var file = _snapshot.Files.File;
         if (Srid == -1)
         {
             yield break;
@@ -72,20 +106,7 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
 
         // TODO:
         // var predicate = Filter?.ToPredicate();
-        ISpatialIndex<SpatialIndexItem> spatialIndex;
-        lock (typeof(ShapeFileSource))
-        {
-            spatialIndex = Cache.GetOrCreate(File, entry =>
-            {
-                using var mapping = MemoryMappedFileCache.Shared.Acquire(File);
-                using var stream = mapping.CreateViewStream();
-                using var reader = new BinaryReader(stream, Encoding.Unicode);
-                var result = SpatialIndexFactory.Create(File, reader, SpatialIndexType.STRTree);
-                entry.SetValue(result);
-                entry.SetSlidingExpiration(TimeSpan.FromDays(365));
-                return result;
-            });
-        }
+        var spatialIndex = BuildSpatialIndex(_snapshot);
 
         var spatialIndexItems = GetObjectIDsInView(spatialIndex, extent);
         if (spatialIndexItems.Count == 0)
@@ -93,10 +114,10 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
             yield break;
         }
 
-        using var mapping = MemoryMappedFileCache.Shared.Acquire(File);
+        using var mapping = _snapshot.Files.Mappings.Acquire(file);
         await using var streamReader = mapping.CreateViewStream();
         using var binaryReader = new BinaryReader(streamReader, Encoding.Unicode);
-        using var dbaseFile = new DbaseReader(Path.ChangeExtension(File, ".dbf"));
+        using var dbaseFile = new DbaseReader(Path.ChangeExtension(file, ".dbf"));
 
         foreach (var spatialIndexItem in spatialIndexItems)
         {
@@ -121,6 +142,25 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
         }
     }
 
+    // 每个私有文件版本维护独立索引，构建失败时不能发布候选。
+    private static ISpatialIndex<SpatialIndexItem> BuildSpatialIndex(SnapshotState snapshot)
+    {
+        var file = snapshot.Files.File;
+        lock (typeof(ShapeFileSource))
+        {
+            return Cache.GetOrCreate(file, entry =>
+            {
+                using var mapping = snapshot.Files.Mappings.Acquire(file);
+                using var stream = mapping.CreateViewStream();
+                using var reader = new BinaryReader(stream, Encoding.Unicode);
+                var result = SpatialIndexFactory.Create(file, reader, SpatialIndexType.STRTree);
+                entry.SetValue(result);
+                entry.SetSlidingExpiration(TimeSpan.FromDays(365));
+                return result;
+            });
+        }
+    }
+
     public override Envelope Envelope => null;
 
     public override string ToString()
@@ -130,6 +170,11 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
 
     public override void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0 || _snapshot == null ||
+            Interlocked.Decrement(ref _snapshot.References) != 0)
+            return;
+        Cache.Remove(_snapshot.Files.File);
+        _snapshot.Files.Dispose();
     }
 
     // public Func<Feature, bool> Predicate { get; set; }

@@ -42,46 +42,30 @@ public static partial class Utility
     /// <param name="tileCol"></param>
     /// <param name="bordered"></param>
     /// <param name="styles">样式列表，用于区分同一瓦片的不同渲染结果。</param>
+    /// <param name="configurationVersion">已发布配置的唯一版本，可为空。</param>
     /// <returns></returns>
     public static PathInfo GetWmtsPath(string layers, string filter, string format,
         string tileMatrixSet,
         string tileMatrix, int tileRow,
-        int tileCol, bool bordered, string styles = null)
+        int tileCol, bool bordered, string styles = null, string configurationVersion = null)
     {
-        // group1:layer1,layer2 -> group1_layer1.group2_layer2
-        var layerKey = CreateSafePathSegment(layers?.Replace(',', '.').Replace(':', '_'));
-        var tileMatrixSetPath = CreateSafePathSegment(tileMatrixSet?.Replace(":", ""));
-        var groupText = styles == null
-            ? $"{filter}_{bordered}"
-            : $"{filter}_{styles}_{bordered}";
-        var group = CryptographyUtility.ComputeHash(Encoding.UTF8.GetBytes(groupText));
-
+        // 序列化原始字段保留 null、分隔符和顺序，再用摘要作为安全的单一路径段。
+        var key = JsonSerializer.Serialize(new object[]
+        {
+            layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
+            bordered, styles, configurationVersion
+        });
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(key)));
         var imageExtension = GetImageExtension(format);
-
-        var intervalPath = string.IsNullOrEmpty(group)
-            ? $"wmts{Path.DirectorySeparatorChar}{layerKey}{Path.DirectorySeparatorChar}{tileMatrixSetPath}{Path.DirectorySeparatorChar}{tileMatrix}{Path.DirectorySeparatorChar}{tileRow}{Path.DirectorySeparatorChar}{tileCol}{imageExtension}"
-            : $"wmts{Path.DirectorySeparatorChar}{layerKey}{Path.DirectorySeparatorChar}{tileMatrixSetPath}{Path.DirectorySeparatorChar}{tileMatrix}{Path.DirectorySeparatorChar}{tileRow}{Path.DirectorySeparatorChar}{tileCol}_{group}{imageExtension}";
+        var versionParts = configurationVersion?.Split('-');
+        var managed = versionParts is { Length: 2 } &&
+                      Guid.TryParseExact(versionParts[0], "N", out _) &&
+                      Guid.TryParseExact(versionParts[1], "N", out _);
+        var intervalPath = managed
+            ? Path.Combine("wmts", "versions", versionParts[0], versionParts[1], digest[..2], digest + imageExtension)
+            : Path.Combine("wmts", digest[..2], digest + imageExtension);
         var fullPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cache", intervalPath);
         return new PathInfo(fullPath, intervalPath);
-    }
-
-    private static string CreateSafePathSegment(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return "empty";
-        }
-
-        if (value is "." or ".." ||
-            value.Any(char.IsControl) ||
-            value.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            value.Contains(Path.DirectorySeparatorChar) ||
-            value.Contains(Path.AltDirectorySeparatorChar))
-        {
-            return $"key_{CryptographyUtility.ComputeHash(Encoding.UTF8.GetBytes(value))}";
-        }
-
-        return value;
     }
 
     public static (string FullPath, string IntervalPath) GetTiffPath(string file, string tileMatrix, int tileRow,

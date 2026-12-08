@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -8,7 +9,7 @@ namespace ZServer.Store;
 
 public class ResourceGroupStore : IResourceGroupStore
 {
-    private static Dictionary<string, ResourceGroup> _cache = new();
+    private Dictionary<string, ResourceGroup> _cache = new();
 
     public ValueTask<ResourceGroup> FindAsync(string name)
     {
@@ -34,14 +35,19 @@ public class ResourceGroupStore : IResourceGroupStore
             {
                 continue;
             }
+            if (sections is not JObject)
+                throw new ArgumentException("resourceGroups must be an object.");
 
             foreach (var section in sections.Children<JProperty>())
             {
                 var name = section.Name;
+                if (string.IsNullOrWhiteSpace(name) || section.Value is not JObject)
+                    throw new ArgumentException($"Invalid resource group '{name}'.");
                 var entity = section.Value.ToObject<ResourceGroup>();
                 entity.Name = name;
 
-                dict.TryAdd(name, entity);
+                if (!dict.TryAdd(name, entity))
+                    throw new ArgumentException($"Duplicate resource group '{name}'.");
             }
         }
 

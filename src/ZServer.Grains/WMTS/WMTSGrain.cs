@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using System;
+using Microsoft.Extensions.DependencyInjection;
 using Orleans;
 using ZMap.Extensions;
 using ZMap.Ogc.Wmts;
@@ -9,13 +11,16 @@ using ZServer.Interfaces.WMTS;
 namespace ZServer.Grains.WMTS;
 
 // ReSharper disable once InconsistentNaming
-public class WMTSGrain(WmtsService wmtsService) : Grain, IWMTSGrain
+public class WMTSGrain(ConfigurationSnapshots snapshots, IServiceProvider services) : Grain, IWMTSGrain
 {
     public async ValueTask<ZServerResponse> GetTileAsync(string layers, string styles, string format,
         string tileMatrixSet,
         string tileMatrix, int tileRow,
         int tileCol, string cqlFilter, IDictionary<string, object> arguments)
     {
+        using var lease = snapshots.Acquire();
+        var wmtsService = ActivatorUtilities.CreateInstance<WmtsService>(services, lease.LayerQuery, lease.GridSets);
+        arguments = new Dictionary<string, object>(arguments) { ["ConfigurationVersion"] = lease.Version };
         var result = await wmtsService.GetTileAsync(layers, styles, format, tileMatrixSet, tileMatrix, tileRow,
             tileCol, cqlFilter,
             arguments);

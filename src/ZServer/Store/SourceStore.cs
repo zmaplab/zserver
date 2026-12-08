@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Net.Http;
 using System.Data.Common;
 using System.IO;
 using System.Linq;
@@ -17,10 +18,10 @@ namespace ZServer.Store;
 /// <summary>
 /// 
 /// </summary>
-public class SourceStore : ISourceStore
+public class SourceStore : ISourceStore, IDisposable
 {
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<SourceStore>());
-    private static ConcurrentDictionary<string, ISource> Cache = new();
+    private ConcurrentDictionary<string, ISource> Cache = new();
 
     private static readonly ConcurrentDictionary<Type, ParameterInfo[]>
         StorageTypeCache =
@@ -41,8 +42,19 @@ public class SourceStore : ISourceStore
 
     public ValueTask<List<ISource>> GetAllAsync()
     {
-        var items = Volatile.Read(ref Cache).Values.Select(x => x.Clone()).ToList();
-        return new ValueTask<List<ISource>>(items);
+        var items = new List<ISource>();
+        try
+        {
+            foreach (var source in Volatile.Read(ref Cache).Values)
+                items.Add(source.Clone());
+            return new ValueTask<List<ISource>>(items);
+        }
+        catch
+        {
+            foreach (var source in items)
+                ResourceDisposal.DisposeSafely(source);
+            throw;
+        }
     }
 
     public Task RefreshAsync(List<JObject> configurations)
@@ -64,31 +76,82 @@ public class SourceStore : ISourceStore
         }
         var candidate = new Dictionary<string, ISource>(StringComparer.Ordinal);
 
-        foreach (var configuration in configurations)
+        try
         {
-            var sections = configuration.SelectToken("sources");
-            if (sections == null)
+            foreach (var configuration in configurations)
             {
-                continue;
-            }
-
-            foreach (var section in sections.Children<JProperty>())
-            {
-                var source = Get(section.Name, section.Value, profiles, filePolicy, remoteEndpoints);
-                if (source == null)
+                var sections = configuration.SelectToken("sources");
+                if (sections == null)
                 {
                     continue;
                 }
+                if (sections is not JObject)
+                    throw new ArgumentException("sources must be an object.");
 
-                source.Name = section.Name;
-                if (!candidate.TryAdd(source.Name, source))
-                    throw new ArgumentException($"sources.{source.Name}: duplicate source.");
+                foreach (var section in sections.Children<JProperty>())
+                {
+                    if (string.IsNullOrWhiteSpace(section.Name) || section.Value is not JObject)
+                        throw new ArgumentException($"Invalid source '{section.Name}'.");
+                    var source = Get(section.Name, section.Value, profiles, filePolicy, remoteEndpoints);
+                    if (source == null)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        source.Name = section.Name;
+                        if (!candidate.TryAdd(source.Name, source))
+                            throw new ArgumentException($"sources.{source.Name}: duplicate source.");
+                    }
+                    catch
+                    {
+                        DisposeCandidate(source);
+                        throw;
+                    }
+                }
             }
+        }
+        catch
+        {
+            foreach (var source in candidate.Values)
+                DisposeCandidate(source);
+            throw;
         }
 
         Volatile.Write(ref Cache, new ConcurrentDictionary<string, ISource>(candidate, StringComparer.Ordinal));
 
         return Task.CompletedTask;
+    }
+
+    // 在发布前准备数据源，验证文件元数据及远端 WMTS 能力文档。
+    internal async Task PrepareAsync(IHttpClientFactory httpClientFactory, CancellationToken cancellationToken)
+    {
+        foreach (var source in Cache.Values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // 数据库表可由图层覆盖；在图层绑定完成后验证最终数据集。
+            if (source is SpatialDatabaseSource)
+                continue;
+            try
+            {
+                if (source is IRemoteHttpSource remote)
+                    remote.HttpClientFactory = httpClientFactory
+                        ?? throw new InvalidOperationException("Remote source requires an HTTP client factory.");
+                if (source is RemoteWmtsSource wmts)
+                    await wmts.LoadAsync(cancellationToken);
+                else
+                    await source.LoadAsync();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw new InvalidOperationException($"sources.{source.Name}: source metadata or capabilities could not be loaded ({exception.GetType().Name}).");
+            }
+        }
     }
 
     // public Task Refresh(IEnumerable<IConfiguration> configurations)
@@ -219,6 +282,12 @@ public class SourceStore : ISourceStore
         {
             throw new ArgumentException($"sources.{sourceName}.provider: provider could not be loaded.");
         }
+        if (!typeof(ISource).IsAssignableFrom(type) || type.IsAbstract || type.IsInterface || type.GetConstructors().Length == 0)
+            throw new ArgumentException($"sources.{sourceName}.provider: provider must be a concrete source with a public constructor.");
+        if (!typeof(IVectorSource).IsAssignableFrom(type) &&
+            !typeof(IRasterSource).IsAssignableFrom(type) &&
+            !typeof(ITiledSource).IsAssignableFrom(type))
+            throw new ArgumentException($"sources.{sourceName}.provider: provider has no supported rendering capability.");
         if (profile != null && type.FullName != "ZMap.Source.Postgre.PostgreSource")
             throw new ArgumentException($"sources.{sourceName}.provider: provider is incompatible with the profile.");
 
@@ -296,47 +365,76 @@ public class SourceStore : ISourceStore
             }
         }
 
-        if (profileId != null)
+        try
         {
-            if (source is not SpatialDatabaseSource database)
-                throw new ArgumentException($"sources.{sourceName}.profile: profiles require a database source.");
-            database.ProfileId = profileId;
-        }
-        if (source is IFilePolicySource fileSource) fileSource.FilePolicy = filePolicy;
-        if (source is RemoteWmtsSource remoteSource) remoteSource.AllowedEndpoints = remoteEndpoints;
-        // 构造参数描述物理连接；其余可写属性描述独立的数据集。
-        foreach (var property in type.GetProperties().Where(property =>
-                     property.CanWrite && property.Name is not nameof(IFilePolicySource.FilePolicy)
-                         and not nameof(RemoteWmtsSource.AllowedEndpoints) and not nameof(SpatialDatabaseSource.ProfileId)))
-        {
-            var value = section[property.Name];
-            if (value == null && section is JObject obj)
+            if (profileId != null)
             {
-                value = obj.GetValue(property.Name, StringComparison.OrdinalIgnoreCase);
+                if (source is not SpatialDatabaseSource database)
+                    throw new ArgumentException($"sources.{sourceName}.profile: profiles require a database source.");
+                database.ProfileId = profileId;
             }
-            if (value != null && value.Type != JTokenType.Null)
+            if (source is IFilePolicySource fileSource) fileSource.FilePolicy = filePolicy;
+            if (source is RemoteWmtsSource remoteSource) remoteSource.AllowedEndpoints = remoteEndpoints;
+            // 构造参数描述物理连接；其余可写属性描述独立的数据集。
+            foreach (var property in type.GetProperties().Where(property =>
+                         property.CanWrite && property.Name is not nameof(IFilePolicySource.FilePolicy)
+                             and not nameof(RemoteWmtsSource.AllowedEndpoints) and not nameof(SpatialDatabaseSource.ProfileId)))
             {
-                property.SetValue(source, value.ToObject(property.PropertyType));
+                var value = section[property.Name];
+                if (value == null && section is JObject obj)
+                {
+                    value = obj.GetValue(property.Name, StringComparison.OrdinalIgnoreCase);
+                }
+                if (value != null && value.Type != JTokenType.Null)
+                {
+                    property.SetValue(source, value.ToObject(property.PropertyType));
+                }
             }
-        }
 
-        if (source is SpatialDatabaseSource databaseSource)
-        {
-            ApplyDatabaseAliases(sourceName, section, databaseSource);
-        }
-        if (source is IValidatedSource validated)
-        {
-            try
+            if (source is SpatialDatabaseSource databaseSource)
             {
-                validated.ValidateDefinition(false);
+                ApplyDatabaseAliases(sourceName, section, databaseSource);
             }
-            catch (ArgumentException exception)
+            if (source is IValidatedSource validated)
             {
-                var field = exception.ParamName?.ToLowerInvariant() ?? "source";
-                throw new ArgumentException($"sources.{sourceName}.{field}: invalid or unsupported dataset definition.", exception);
+                try
+                {
+                    validated.ValidateDefinition(false);
+                }
+                catch (ArgumentException exception)
+                {
+                    var field = exception.ParamName?.ToLowerInvariant() ?? "source";
+                    throw new ArgumentException($"sources.{sourceName}.{field}: invalid or unsupported dataset definition.", exception);
+                }
             }
+            return source;
         }
-        return source;
+        catch
+        {
+            DisposeCandidate(source);
+            throw;
+        }
+    }
+
+    // 清理失败不能掩盖导致候选配置失败的原始异常。
+    private static void DisposeCandidate(ISource source)
+    {
+        try
+        {
+            source.Dispose();
+        }
+        catch (Exception)
+        {
+            Logger.Value.LogWarning("释放候选数据源失败");
+        }
+    }
+
+    /// <summary>释放此配置版本持有的数据源。</summary>
+    public void Dispose()
+    {
+        foreach (var source in Cache.Values)
+            DisposeCandidate(source);
+        Cache.Clear();
     }
 
     private static void ApplyDatabaseAliases(string sourceName, JToken section, SpatialDatabaseSource source)

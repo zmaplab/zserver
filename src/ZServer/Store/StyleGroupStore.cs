@@ -16,7 +16,7 @@ namespace ZServer.Store;
 
 public class StyleGroupStore : IStyleGroupStore
 {
-    private static Dictionary<string, StyleGroup> _cache = new();
+    private Dictionary<string, StyleGroup> _cache = new();
     private readonly ILogger _logger = Log.CreateLogger<StyleGroupStore>();
 
     public Task RefreshAsync(List<JObject> configurations)

@@ -16,8 +16,16 @@ using ZMap.Source.Postgre;
 
 namespace ZServer.Tests;
 
-public class LayerStoreTests : BaseTests
+public class LayerStoreTests : BaseTests, IAsyncLifetime
 {
+    public Task InitializeAsync()
+    {
+        var provider = new FileJsonStoreProvider("layers.json", NullLogger<FileJsonStoreProvider>.Instance);
+        return GetService<RefreshConfigService>().RefreshAsync(provider, NullLogger.Instance);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
     [Fact]
     public async Task LoadFromJson()
     {

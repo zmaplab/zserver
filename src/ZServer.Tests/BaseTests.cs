@@ -2,6 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Xml.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,10 +23,12 @@ using Feature = ZMap.Feature;
 
 namespace ZServer.Tests;
 
-public abstract class BaseTests
+public abstract class BaseTests : IDisposable
 {
     protected readonly Envelope Extent = new(-160.9, 105, -75, 103);
     private static readonly IServiceProvider Service;
+    private ConfigurationSnapshots.SnapshotLease _configurationLease;
+    private readonly object _leaseGate = new();
 
     static BaseTests()
     {
@@ -32,7 +38,11 @@ public abstract class BaseTests
         serviceCollection.AddMemoryCache();
         serviceCollection.AddLogging(x => x.AddConsole());
         serviceCollection.AddZServer(configuration);
+        serviceCollection.AddSingleton<IHttpClientFactory, FixtureHttpClientFactory>();
         serviceCollection.AddScoped<ISldStore>(_ => new SldStore("sld-unconfigured-for-layer-tests"));
+        serviceCollection.Replace(ServiceDescriptor.Singleton(provider => new ConfigurationSnapshots(
+            provider, () => new GridSetStore(), () => new SldStore("sld-unconfigured-for-layer-tests"),
+            (_, _) => Task.CompletedTask)));
         serviceCollection.TryAddSingleton(configuration);
         serviceCollection.TryAddSingleton<RefreshConfigService>();
         Service = serviceCollection.BuildServiceProvider();
@@ -40,6 +50,25 @@ public abstract class BaseTests
         var configurationProvider = Service.GetRequiredService<IJsonStoreProvider>();
 
         syncService.RefreshAsync(new TestFileConfigurationProvider(configurationProvider), NullLogger.Instance).GetAwaiter().GetResult();
+    }
+
+    internal sealed class FixtureHttpClientFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(new FixtureHttpHandler());
+    }
+
+    private sealed class FixtureHttpHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var xml = XDocument.Parse(WmtsTests.CapabilitiesXml);
+            foreach (var element in xml.Descendants().Where(element => !element.HasElements))
+                element.Value = element.Value.Trim();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(xml.ToString(SaveOptions.DisableFormatting))
+            });
+        }
     }
 
     // protected IRendererFactory GetRendererFactory()
@@ -104,8 +133,15 @@ public abstract class BaseTests
 
     protected T GetScopedService<T>()
     {
-        return Service.CreateScope().ServiceProvider.GetService<T>();
+        lock (_leaseGate)
+        {
+            _configurationLease ??= Service.GetRequiredService<ConfigurationSnapshots>().Acquire();
+            var service = _configurationLease.Services.GetService<T>();
+            return service is null ? Service.GetService<T>() : service;
+        }
     }
+
+    public void Dispose() => _configurationLease?.Dispose();
 
     protected T GetService<T>()
     {

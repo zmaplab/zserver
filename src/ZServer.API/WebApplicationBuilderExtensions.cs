@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Configuration.Json;
+using Microsoft.Extensions.Configuration.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -65,9 +65,13 @@ public static class WebApplicationBuilderExtensions
 
                 using var stream =
                     new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Utility.SubstituteEnv(File.ReadAllText(path))));
-                configurationManager.Sources[index] = new JsonStreamConfigurationSource
+                var parsed = new ConfigurationBuilder().AddJsonStream(stream).Build();
+                var values = parsed.AsEnumerable().ToArray();
+                (parsed as IDisposable)?.Dispose();
+                // 配置管理器重建提供程序时会再次加载各个源，不能复用已经读取并关闭的 JSON 流。
+                configurationManager.Sources[index] = new MemoryConfigurationSource
                 {
-                    Stream = stream
+                    InitialData = values
                 };
             }
 
