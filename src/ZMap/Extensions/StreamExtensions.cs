@@ -1,4 +1,6 @@
-﻿namespace ZMap.Extensions;
+﻿using System.Threading;
+
+namespace ZMap.Extensions;
 
 public static class StreamExtensions
 {
@@ -6,9 +8,11 @@ public static class StreamExtensions
     /// 把 Stream 转换成 byte[]
     /// </summary>
     /// <param name="stream"></param>
-    /// <returns></returns>
-    public static async Task<byte[]> ToArrayAsync(this Stream stream)
+    /// <param name="cancellationToken">读取期间的取消信号。</param>
+    /// <returns>完整读取的字节数组。</returns>
+    public static async Task<byte[]> ToArrayAsync(this Stream stream, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (stream is MemoryStream ms)
         {
             return ms.ToArray();
@@ -20,7 +24,18 @@ public static class StreamExtensions
         }
 
         var bytes = new byte[stream.Length];
-        _ = await stream.ReadAsync(bytes, 0, bytes.Length);
-        return bytes;
+        var read = 0;
+        while (read < bytes.Length)
+        {
+            var count = await stream.ReadAsync(bytes.AsMemory(read, bytes.Length - read), cancellationToken);
+            if (count == 0)
+            {
+                break;
+            }
+
+            read += count;
+        }
+
+        return read == bytes.Length ? bytes : bytes[..read];
     }
 }

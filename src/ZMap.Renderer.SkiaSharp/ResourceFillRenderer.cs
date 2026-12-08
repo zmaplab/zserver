@@ -24,7 +24,7 @@ public class ResourceFillRenderer(ResourceFillStyle style) : FillRenderer(style)
     {
         var style = (ResourceFillStyle)Style;
         if (style is SpriteFillStyle)
-            throw new NotSupportedException("Sprite fill rendering is not supported.");
+            throw new UnsupportedRenderingEffectException("Sprite fill rendering is not supported.");
 
         var uri = style.Uri?.Evaluate(context);
         if (string.IsNullOrEmpty(uri) || !Uri.TryCreate(uri, UriKind.Absolute, out var u))

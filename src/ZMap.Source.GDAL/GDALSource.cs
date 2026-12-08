@@ -158,6 +158,20 @@ namespace ZMap.Source.GDAL
         /// 读取指定地理范围内的栅格像素。
         /// </summary>
         /// <param name="extent">图像地理范围。</param>
+        /// <param name="cancellationToken">请求取消信号；原生读取不可中断，但在读取前后检查。</param>
+        /// <returns>读取到的像素数据；范围不相交时返回空数据。</returns>
+        public override Task<ImageData> GetImageAsync(Envelope extent, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = GetImageAsync(extent);
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
+        }
+
+        /// <summary>
+        /// 读取指定地理范围内的栅格像素。
+        /// </summary>
+        /// <param name="extent">图像地理范围。</param>
         /// <returns>读取到的像素数据；范围不相交时返回空数据。</returns>
         public override Task<ImageData> GetImageAsync(Envelope extent)
         {
@@ -202,6 +216,19 @@ namespace ZMap.Source.GDAL
         /// </summary>
         public override Task LoadAsync()
         {
+            return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// 兼容 ISource 的可取消加载入口；GDAL 元数据在构造阶段同步读取，此方法只检查进入时的取消。
+        /// </summary>
+        /// <param name="cancellationToken">请求取消信号。</param>
+        /// <returns>已完成的任务。</returns>
+        /// <remarks>没有可中断的异步读取，不宣称支持加载期间取消。</remarks>
+        /// <exception cref="OperationCanceledException">进入方法时请求已取消。</exception>
+        public override Task LoadAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             return Task.CompletedTask;
         }
 

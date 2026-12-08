@@ -18,10 +18,11 @@ public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCan
             (style.BrightnessMax?.Evaluate(expressionContext) ?? 1) != 1 ||
             (style.Saturation?.Evaluate(expressionContext) ?? 0) != 0 ||
             (style.Contrast?.Evaluate(expressionContext) ?? 0) != 0)
-            throw new NotSupportedException("Raster color adjustments are not supported.");
+            throw new UnsupportedRenderingEffectException("Raster color adjustments are not supported.");
         var opacity = style.Opacity?.Evaluate(expressionContext, 1) ?? 1;
         if (!float.IsFinite(opacity) || opacity < 0 || opacity > 1)
-            throw new ArgumentOutOfRangeException(nameof(opacity), "Raster opacity must be between 0 and 1.");
+            throw new UnsupportedRenderingEffectException(
+                $"Raster opacity must be between 0 and 1, but was '{opacity}'.");
         return new SKPaint { Color = SKColors.White.WithAlpha((byte)Math.Round(opacity * 255)) };
     }
 

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Threading.Tasks;
@@ -45,28 +46,43 @@ public class XyzController(ILogger<XyzController> logger, IClusterClient cluster
     {
         var callerIdentity = await CallerContext.CaptureAsync(HttpContext);
         using var caller = CallerContext.Begin(callerIdentity);
-        tileMatrixSet = $"EPSG:{tileMatrixSet}";
-        var tileMatrix = z;
-        var tileCol = x;
-        var tileRow = y;
-        var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
-            bordered, style);
+        var cancellationToken = HttpContext.RequestAborted;
+        try
+        {
+            tileMatrixSet = $"EPSG:{tileMatrixSet}";
+            var tileMatrix = z;
+            var tileCol = x;
+            var tileRow = y;
+            // 别名（png8/jpg/mode=8bit）先规范化，使同一个瓦片落到同一个 grain 和缓存路径。
+            if (ImageFormats.TryNormalize(format, out var normalizedFormat))
+            {
+                format = normalizedFormat;
+            }
 
-        logger.LogDebug("[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
-            HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, tileCol, tileRow);
+            var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
+                bordered, style);
 
-        // 同一个 Grid 使用同一个对象进行管理， 保证缓存文件在同一个 Silo 目录下
-        var grain = clusterClient.GetGrain<IWMTSGrain>(tuple.IntervalPath);
+            logger.LogDebug(
+                "[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
+                HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, tileCol, tileRow);
 
-        var result =
-            await grain.GetTileAsync(layers, style, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
-                filter,
-                new Dictionary<string, object>
-                {
-                    { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
-                    { "Bordered", bordered }
-                });
+            // 同一个 Grid 使用同一个对象进行管理， 保证缓存文件在同一个 Silo 目录下
+            var grain = clusterClient.GetGrain<IWMTSGrain>(tuple.IntervalPath);
 
-        await HttpContext.WriteZServerResponseAsync(result);
+            var result =
+                await grain.GetTileAsync(layers, style, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
+                    filter,
+                    new Dictionary<string, object>
+                    {
+                        { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                        { "Bordered", bordered }
+                    }, cancellationToken);
+
+            await HttpContext.WriteZServerResponseAsync(result);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            logger.LogDebug("[{TraceIdentifier}] 请求已取消", HttpContext.TraceIdentifier);
+        }
     }
 }

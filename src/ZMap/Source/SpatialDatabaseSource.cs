@@ -55,7 +55,7 @@ public abstract class SpatialDatabaseSource(string connectionString) : VectorSou
     /// <param name="cancellationToken">候选配置的取消信号。</param>
     /// <returns>数据集准备任务。</returns>
     /// <exception cref="OperationCanceledException">准备被取消。</exception>
-    public virtual Task LoadAsync(CancellationToken cancellationToken)
+    public override Task LoadAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return LoadAsync();

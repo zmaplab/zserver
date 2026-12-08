@@ -4,8 +4,8 @@ namespace ZMap.Ogc.Wms;
 
 public static class ParameterValidator
 {
-    private const int MaxMapWidth = 4096;
-    private const int MaxMapHeight = 4096;
+    private const int MaxMapWidth = RenderLimits.MaxWidth;
+    private const int MaxMapHeight = RenderLimits.MaxHeight;
     private const int MaxFeatureCount = 1000;
 
     /// <summary>验证 GetMap 参数，并解析与原始目标对应的样式和请求过滤。</summary>
@@ -57,18 +57,26 @@ public static class ParameterValidator
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box is invalid: {bbox}");
         }
 
+        // float.TryParse 接受 NaN/Infinity；它们会让范围相交判断和坐标变换产生未定义结果。
+        if (!float.IsFinite(x1) || !float.IsFinite(y1) || !float.IsFinite(x2) || !float.IsFinite(y2))
+        {
+            return new ValidateResult(null, "InvalidBBox",
+                $"The request bounding box must contain finite numbers: {bbox}");
+        }
+
         if (x2 - x1 <= 0 || y2 - y1 <= 0)
         {
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box has zero area: {bbox}");
         }
 
-        if (width <= 0 || height <= 0 || width > MaxMapWidth || height > MaxMapHeight)
+        if (width <= 0 || height <= 0 || width > MaxMapWidth || height > MaxMapHeight ||
+            (long)width * height > RenderLimits.MaxPixels)
         {
             return new ValidateResult(
                 null, "MissingOrInvalidParameter",
                 $"Requested map size is invalid or exceeds the limit. WIDTH must be between 1 and {MaxMapWidth}, " +
-                $"and HEIGHT must be between 1 and {MaxMapHeight}. " +
-                $"Got WIDTH={width}, HEIGHT={height}");
+                $"HEIGHT must be between 1 and {MaxMapHeight}, and WIDTH*HEIGHT must not exceed " +
+                $"{RenderLimits.MaxPixels}. Got WIDTH={width}, HEIGHT={height}");
         }
 
         var list = new List<(string Group, string Layer)>();
@@ -160,17 +168,25 @@ public static class ParameterValidator
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box is invalid: {bbox}");
         }
 
+        // GetFeatureInfo 与 GetMap 共享范围语义：非有限坐标无法计算查询窗口。
+        if (!float.IsFinite(x1) || !float.IsFinite(y1) || !float.IsFinite(x2) || !float.IsFinite(y2))
+        {
+            return new ValidateResult(null, "InvalidBBox",
+                $"The request bounding box must contain finite numbers: {bbox}");
+        }
+
         if (x2 - x1 <= 0 || y2 - y1 <= 0)
         {
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box has zero area: {bbox}");
         }
 
-        if (width <= 0 || height <= 0 || width > MaxMapWidth || height > MaxMapHeight)
+        if (width <= 0 || height <= 0 || width > MaxMapWidth || height > MaxMapHeight ||
+            (long)width * height > RenderLimits.MaxPixels)
         {
             return new ValidateResult(null, "MissingOrInvalidParameter",
                 $"Requested map size is invalid or exceeds the limit. WIDTH must be between 1 and {MaxMapWidth}, " +
-                $"and HEIGHT must be between 1 and {MaxMapHeight}. " +
-                $"Got WIDTH={width}, HEIGHT={height}");
+                $"HEIGHT must be between 1 and {MaxMapHeight}, and WIDTH*HEIGHT must not exceed " +
+                $"{RenderLimits.MaxPixels}. Got WIDTH={width}, HEIGHT={height}");
         }
 
         if (x < 0 || y < 0 || x >= width || y >= height)

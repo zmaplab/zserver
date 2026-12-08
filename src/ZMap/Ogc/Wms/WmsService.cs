@@ -1,4 +1,5 @@
 ﻿using System.Net.Http;
+using System.Threading;
 using System.Xml.Linq;
 
 namespace ZMap.Ogc.Wms;
@@ -17,17 +18,21 @@ public class WmsService(
     /// <param name="version">请求版本；首版输出 1.1.1 兼容文档。</param>
     /// <param name="format">请求格式；仅用于诊断。</param>
     /// <param name="arguments">请求扩展参数。</param>
+    /// <param name="cancellationToken">请求取消信号。</param>
     /// <returns>XML 能力文档或协议错误；未授权图层不会出现在文档中。</returns>
     public async ValueTask<MapResult> GetCapabilitiesAsync(string version, string format,
-        IDictionary<string, object> arguments)
+        IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var targets = await layerQueryService.GetPublishedTargetsAsync(ServiceType.WMS, traceIdentifier);
+            cancellationToken.ThrowIfCancellationRequested();
             var authorized = new List<LayerCapability>();
             foreach (var target in targets)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (await IsAuthorizedAsync(target, traceIdentifier))
                 {
                     authorized.Add(target);
@@ -36,6 +41,8 @@ public class WmsService(
 
             var xlink = XNamespace.Get("http://www.w3.org/1999/xlink");
             var serviceUrl = GetServiceUrl(arguments, "/wms");
+            var advertisedFormats = graphicsServiceProvider?.GetCapabilities().AdvertisedFormats ??
+                                    ImageBackendCapabilities.Unrestricted.AdvertisedFormats;
             var document = new XDocument(
                 new XDeclaration("1.0", "utf-8", null),
                 new XElement("WMT_MS_Capabilities",
@@ -52,7 +59,8 @@ public class WmsService(
                             new XElement("GetCapabilities",
                                 new XElement("Format", "application/vnd.ogc.wms_xml")),
                             new XElement("GetMap",
-                                new XElement("Format", "image/png")),
+                                advertisedFormats.Select(imageFormat =>
+                                    new XElement("Format", imageFormat))),
                             new XElement("GetFeatureInfo",
                                 new XElement("Format", "application/json"))),
                         new XElement("Exception",
@@ -63,6 +71,10 @@ public class WmsService(
             var bytes = Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
                                              document.ToString());
             return new MapResult(new MemoryStream(bytes), null, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception exception)
         {
@@ -131,17 +143,35 @@ public class WmsService(
             ? url
             : fallback;
 
+    /// <summary>执行 WMS GetMap，并把请求取消、格式能力和渲染失败显式映射为协议结果。</summary>
+    /// <param name="layers">按原始顺序排列的图层目标。</param>
+    /// <param name="styles">与目标对应的样式列表。</param>
+    /// <param name="srs">空间参考系统。</param>
+    /// <param name="bbox">地图范围。</param>
+    /// <param name="width">图像宽度。</param>
+    /// <param name="height">图像高度。</param>
+    /// <param name="format">输出媒体类型；必须由当前图片后端声明支持。</param>
+    /// <param name="transparent">是否透明背景。</param>
+    /// <param name="bgColor">不透明背景色。</param>
+    /// <param name="time">请求时间参数，首版忽略。</param>
+    /// <param name="formatOptions">格式化参数。</param>
+    /// <param name="zFilter">与目标对应的请求过滤。</param>
+    /// <param name="arguments">请求扩展参数。</param>
+    /// <param name="cancellationToken">请求取消信号；取消时释放图层读取和画布且不返回成功空图。</param>
+    /// <returns>成功图像流或协议错误。</returns>
+    /// <exception cref="OperationCanceledException">请求已取消。</exception>
     public async ValueTask<MapResult> GetMapAsync(string layers, string styles,
         string srs, string bbox, int width,
         int height, string format,
         bool transparent, string bgColor, int time, string formatOptions, string zFilter,
-        IDictionary<string, object> arguments)
+        IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         string displayUrl = null;
         LayerSelectionResult selection = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var validateResult =
                 ParameterValidator.VerifyAndBuildWmsGetMapArguments(layers, srs, bbox, width, height, format, styles,
                     zFilter);
@@ -153,6 +183,18 @@ public class WmsService(
                     validateResult.Code,
                     validateResult.Message);
                 return new MapResult(Stream.Null, validateResult.Code, validateResult.Message);
+            }
+
+            var capabilities = graphicsServiceProvider?.GetCapabilities() ?? ImageBackendCapabilities.Unrestricted;
+            // 先规范化历史别名（png8、mode=8bit、jpg），能力校验和编码器都使用同一个媒体类型。
+            if (!ImageFormats.TryNormalize(format, out var mediaType) ||
+                !capabilities.SupportsFormat(mediaType) ||
+                transparent && !capabilities.SupportsTransparentBackground(mediaType))
+            {
+                Logger.Value.LogWarning("[{TraceIdentifier}] 图片后端 {Backend} 不支持格式 {Format} 或透明输出",
+                    traceIdentifier, capabilities.Id, format);
+                return new MapResult(Stream.Null, "InvalidFormat",
+                    "The requested output format is not supported.");
             }
 
             var dpi = Utility.GetDpi(formatOptions);
@@ -199,8 +241,8 @@ public class WmsService(
                 .SetSrid(validateResult.Parameters.SRID)
                 .SetZoom(new Zoom(scale, ZoomUnits.Scale))
                 .SetGraphicsContextFactory(graphicsServiceProvider)
-                .AddLayers(layerList);
-            var image = await map.GetImageAsync(viewport, format);
+                .AddLayers(layerList, cancellationToken);
+            var image = await map.GetImageAsync(viewport, mediaType, cancellationToken);
             if (image == null || ReferenceEquals(image, Stream.Null) || image.CanSeek && image.Length == 0)
             {
                 if (image != null)
@@ -212,7 +254,28 @@ public class WmsService(
                 return new MapResult(Stream.Null, "InternalError", InternalErrorMessage);
             }
 
-            return new MapResult(image, null, null);
+            // 返回规范化后的媒体类型，宿主据此设置 Content-Type，与实际编码字节保持一致。
+            return new MapResult(image, null, null, null, mediaType);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // 客户端已取消：释放资源后把取消交回宿主/Orleans，不伪装成内部错误响应。
+            throw;
+        }
+        catch (ImageFormatNotSupportedException exception)
+        {
+            Logger.Value.LogWarning("[{TraceIdentifier}] 图片格式 {Format} 不受支持", traceIdentifier, exception.Format);
+            return new MapResult(Stream.Null, "InvalidFormat",
+                "The requested output format is not supported.");
+        }
+        catch (UnsupportedRenderingEffectException exception)
+        {
+            // 动态样式命中后端不支持的效果或非法值：明确拒绝，不能返回残缺的成功图片。
+            // 其余 NotSupportedException（数据源类型、资源 scheme、BCL 限制）由下面的兜底映射为 InternalError。
+            Logger.Value.LogWarning("[{TraceIdentifier}] 渲染效果不受支持：{Message}", traceIdentifier,
+                exception.Message);
+            return new MapResult(Stream.Null, "OperationNotSupported",
+                "The requested rendering feature is not supported.");
         }
         catch (Exception e)
         {
@@ -262,18 +325,21 @@ public class WmsService(
     /// <param name="arguments">请求扩展参数。</param>
     /// <param name="styles">与原始目标对应的样式列表；空值使用默认样式。</param>
     /// <param name="zFilter">与原始目标对应的请求过滤列表。</param>
+    /// <param name="cancellationToken">请求取消信号；取消时释放选择与读取会话。</param>
     /// <returns>要素集合或协议错误。</returns>
+    /// <exception cref="OperationCanceledException">请求已取消。</exception>
     public async ValueTask<GetFeatureInfoResult> GetFeatureInfoAsync(string layers,
         string srs, string bbox, int width, int height,
         string infoFormat, int featureCount,
         double x, double y, IDictionary<string, object> arguments,
-        string styles = null, string zFilter = null)
+        string styles = null, string zFilter = null, CancellationToken cancellationToken = default)
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         string displayUrl = null;
         LayerSelectionResult selection = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var validateResult =
                 ParameterValidator.VerifyAndBuildWmsGetFeatureInfoArguments(layers, srs, bbox, width, height, x, y,
                     featureCount, styles, zFilter, infoFormat);
@@ -306,7 +372,7 @@ public class WmsService(
 
             var featureCollection = await GetFeatureInfoAsync(selection.Layers, featureCount, srs,
                 validateResult.Parameters.Envelope,
-                width, height, x, y);
+                width, height, x, y, cancellationToken);
 
             if (!EnvironmentVariables.EnableSensitiveDataLogging)
             {
@@ -318,6 +384,10 @@ public class WmsService(
                 string.Join(", ", selection.Layers.Select(z => z.Name)), featureCollection.Count);
 
             return new GetFeatureInfoResult(featureCollection, null, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception e)
         {
@@ -334,7 +404,8 @@ public class WmsService(
     private async Task<FeatureCollection> GetFeatureInfoAsync(IReadOnlyList<Layer> layers,
         int featureCount,
         string srs,
-        Envelope bbox, int width, int height, double x, double y)
+        Envelope bbox, int width, int height, double x, double y,
+        CancellationToken cancellationToken)
     {
         if (layers == null || layers.Count == 0)
         {
@@ -362,6 +433,7 @@ public class WmsService(
         var srid = int.Parse(srs.Replace("EPSG:", ""));
         foreach (var layer in layers)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var queryCount = totalCount >= featureCount ? 0 : featureCount - totalCount;
 
             if (queryCount <= 0)
@@ -376,8 +448,10 @@ public class WmsService(
 
             var envelope = new Envelope(minX, maxX, minY, maxY);
             var targetEnvelope = envelope.Transform(srid, spatialDatabaseSource.Srid);
-            await foreach (var feature in spatialDatabaseSource.GetFeaturesAsync(targetEnvelope, layer.Filter))
+            await foreach (var feature in spatialDatabaseSource.GetFeaturesAsync(targetEnvelope, layer.Filter,
+                               cancellationToken))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var attributes = new AttributesTable(feature.GetAttributes())
                 {
                     { "___layer", layer.Name }

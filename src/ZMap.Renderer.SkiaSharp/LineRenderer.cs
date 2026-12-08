@@ -21,16 +21,18 @@ public class LineRenderer(LineStyle style) : SkiaRenderer, ILineRenderer<SKCanva
             (style.GapWidth?.Evaluate(context) ?? 0) != 0 ||
             (style.Offset?.Evaluate(context) ?? 0) != 0 ||
             (style.Gradient?.Evaluate(context) ?? 0) != 0)
-            throw new NotSupportedException("Line pattern, translation, gap, offset and gradient are not supported.");
+            throw new UnsupportedRenderingEffectException(
+                "Line pattern, translation, gap, offset and gradient are not supported.");
         var blur = style.Blur?.Evaluate(context, 0) ?? 0;
 
         if (!string.IsNullOrEmpty(cap) && !Enum.TryParse<SKStrokeCap>(cap, true, out _))
-            throw new NotSupportedException($"Unsupported line cap '{cap}'.");
+            throw new UnsupportedRenderingEffectException($"Unsupported line cap '{cap}'.");
         if (!string.IsNullOrEmpty(lineJoin) && !Enum.TryParse<SKStrokeJoin>(lineJoin, true, out _))
-            throw new NotSupportedException($"Unsupported line join '{lineJoin}'.");
+            throw new UnsupportedRenderingEffectException($"Unsupported line join '{lineJoin}'.");
         if (dashArray.Length > 0 &&
             (dashArray.Length % 2 != 0 || Array.Exists(dashArray, x => !float.IsFinite(x) || x <= 0)))
-            throw new ArgumentException("Line dash array must contain an even number of positive finite values.");
+            throw new UnsupportedRenderingEffectException(
+                "Line dash array must contain an even number of positive finite values.");
 
         var paint = new SKPaint
         {

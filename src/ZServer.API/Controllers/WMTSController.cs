@@ -59,46 +59,61 @@ public class WMTSController(
     {
         var callerIdentity = await CallerContext.CaptureAsync(HttpContext);
         using var caller = CallerContext.Begin(callerIdentity);
-        if (string.Equals(request, "GetCapabilities", StringComparison.OrdinalIgnoreCase))
+        var cancellationToken = HttpContext.RequestAborted;
+        try
         {
-            var capabilitiesGrain = clusterClient.GetGrain<IWMTSGrain>("capabilities");
-            var capabilities = await capabilitiesGrain.GetCapabilitiesAsync(version, format,
-                new Dictionary<string, object>
-                {
-                    { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
-                    { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
-                });
-            await HttpContext.WriteZServerResponseAsync(capabilities);
-            return;
-        }
+            if (string.Equals(request, "GetCapabilities", StringComparison.OrdinalIgnoreCase))
+            {
+                var capabilitiesGrain = clusterClient.GetGrain<IWMTSGrain>("capabilities");
+                var capabilities = await capabilitiesGrain.GetCapabilitiesAsync(version, format,
+                    new Dictionary<string, object>
+                    {
+                        { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                        { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
+                    }, cancellationToken);
+                await HttpContext.WriteZServerResponseAsync(capabilities);
+                return;
+            }
 
-        if (string.IsNullOrWhiteSpace(layers) || string.IsNullOrWhiteSpace(tileMatrix) ||
-            string.IsNullOrWhiteSpace(tileMatrixSet) || !tileRow.HasValue || !tileCol.HasValue)
+            if (string.IsNullOrWhiteSpace(layers) || string.IsNullOrWhiteSpace(tileMatrix) ||
+                string.IsNullOrWhiteSpace(tileMatrixSet) || !tileRow.HasValue || !tileCol.HasValue)
+            {
+                HttpContext.Response.StatusCode = 400;
+                return;
+            }
+
+            var row = tileRow.Value;
+            var col = tileCol.Value;
+            // 别名（png8/jpg/mode=8bit）先规范化，使同一个瓦片落到同一个 grain 和缓存路径。
+            if (ImageFormats.TryNormalize(format, out var normalizedFormat))
+            {
+                format = normalizedFormat;
+            }
+
+            var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, row, col,
+                bordered, style);
+
+            logger.LogDebug(
+                "[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
+                HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, col, row);
+
+            // 同一个 Grid 使用同一个对象进行管理， 保证缓存文件在同一个 Silo 目录下
+            var grain = clusterClient.GetGrain<IWMTSGrain>(tuple.IntervalPath);
+
+            var result =
+                await grain.GetTileAsync(layers, style, format, tileMatrixSet, tileMatrix, row, col,
+                    filter,
+                    new Dictionary<string, object>
+                    {
+                        { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                        { "Bordered", bordered }
+                    }, cancellationToken);
+
+            await HttpContext.WriteZServerResponseAsync(result);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            HttpContext.Response.StatusCode = 400;
-            return;
+            logger.LogDebug("[{TraceIdentifier}] 请求已取消", HttpContext.TraceIdentifier);
         }
-
-        var row = tileRow.Value;
-        var col = tileCol.Value;
-        var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, row, col,
-            bordered, style);
-
-        logger.LogDebug("[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
-            HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, col, row);
-
-        // 同一个 Grid 使用同一个对象进行管理， 保证缓存文件在同一个 Silo 目录下
-        var grain = clusterClient.GetGrain<IWMTSGrain>(tuple.IntervalPath);
-
-        var result =
-            await grain.GetTileAsync(layers, style, format, tileMatrixSet, tileMatrix, row, col,
-                filter,
-                new Dictionary<string, object>
-                {
-                    { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
-                    { "Bordered", bordered }
-                });
-
-        await HttpContext.WriteZServerResponseAsync(result);
     }
 }

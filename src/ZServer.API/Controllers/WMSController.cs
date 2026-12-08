@@ -4,6 +4,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans;
@@ -22,6 +23,7 @@ namespace ZServer.API.Controllers;
 /// <param name="options"></param>
 /// <param name="snapshots">配置版本管理器，用于本地请求固定版本。</param>
 /// <param name="services">用于创建 WMS 服务的依赖容器。</param>
+/// <param name="logger">取消与诊断日志。</param>
 [ApiController]
 [Route("[controller]")]
 [Authorize(Policy = "default")]
@@ -30,7 +32,8 @@ public class WMSController(
     IClusterClient clusterClient,
     IOptions<ServerOptions> options,
     ConfigurationSnapshots snapshots,
-    IServiceProvider services) : ControllerBase
+    IServiceProvider services,
+    ILogger<WMSController> logger) : ControllerBase
 {
     // private static readonly Random Rnd = new();
 
@@ -88,6 +91,7 @@ public class WMSController(
     {
         var callerIdentity = await CallerContext.CaptureAsync(HttpContext);
         using var caller = CallerContext.Begin(callerIdentity);
+        var cancellationToken = HttpContext.RequestAborted;
         // var layerList = layers.Split(',', StringSplitOptions.RemoveEmptyEntries);
         // foreach (var layer in layerList)
         // {
@@ -101,8 +105,10 @@ public class WMSController(
         //     return;
         // }
 
-        switch (request?.Trim().ToUpperInvariant())
+        try
         {
+            switch (request?.Trim().ToUpperInvariant())
+            {
             case "GETMAP":
             {
                 if (options.Value.WmsCluster)
@@ -120,7 +126,7 @@ public class WMSController(
                                 { "Bordered", bordered },
                                 { "Buffer", buffer },
                                 { "SD", sd }
-                            });
+                            }, cancellationToken);
                     await HttpContext.WriteZServerResponseAsync(response);
                 }
                 else
@@ -135,7 +141,7 @@ public class WMSController(
                             { "Bordered", bordered },
                             { "Buffer", buffer },
                             { "SD", sd }
-                        });
+                        }, cancellationToken);
                     if (!result.IsSuccess())
                     {
                         var response = ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
@@ -146,9 +152,9 @@ public class WMSController(
                     await using var stream = result.Stream;
                     // var bytes = result.Stream.ToArray();
                     // response = ZServerResponseFactory.Ok(bytes, format);
-                    HttpContext.Response.ContentType = format;
+                    HttpContext.Response.ContentType = result.ContentType ?? format;
                     HttpContext.Response.ContentLength = stream.Length;
-                    await stream.CopyToAsync(HttpContext.Response.Body, (int)stream.Length);
+                    await stream.CopyToAsync(HttpContext.Response.Body, cancellationToken);
                 }
 
                 break;
@@ -163,7 +169,7 @@ public class WMSController(
                             new Dictionary<string, object>
                             {
                                 { Defaults.TraceIdentifier, HttpContext.TraceIdentifier }
-                            }, styles, filter);
+                            }, styles, filter, cancellationToken);
                     if (result.Exception == null && result.Body is not { Length: > 0 })
                     {
                         result = ZServerResponseFactory.Failed(
@@ -181,7 +187,7 @@ public class WMSController(
                         new Dictionary<string, object>
                         {
                             { Defaults.TraceIdentifier, HttpContext.TraceIdentifier }
-                        }, styles, filter);
+                        }, styles, filter, cancellationToken);
 
                     if (!string.IsNullOrEmpty(result.Code) || result.Features == null)
                     {
@@ -208,7 +214,7 @@ public class WMSController(
                     {
                         { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
                         { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
-                    });
+                    }, cancellationToken);
                     await HttpContext.WriteZServerResponseAsync(result);
                 }
                 else
@@ -220,7 +226,7 @@ public class WMSController(
                         {
                             { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
                             { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
-                        });
+                        }, cancellationToken);
                     if (!result.IsSuccess())
                     {
                         var response = ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
@@ -228,7 +234,7 @@ public class WMSController(
                         break;
                     }
 
-                    var bytes = await result.Stream.ToArrayAsync();
+                    var bytes = await result.Stream.ToArrayAsync(cancellationToken);
                     HttpContext.Response.ContentType = "application/vnd.ogc.wms_xml";
                     HttpContext.Response.ContentLength = bytes.Length;
                     await HttpContext.Response.BodyWriter.WriteAsync(bytes);
@@ -241,6 +247,12 @@ public class WMSController(
                 HttpContext.Response.StatusCode = 404;
                 return;
             }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // 客户端断开后不再写协议响应；租约、选择、流和图形目标已在各自 using/finally 中释放。
+            logger.LogDebug("[{TraceIdentifier}] 请求已取消", HttpContext.TraceIdentifier);
         }
     }
 

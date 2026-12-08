@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Threading;
 
 namespace ZMap;
 
@@ -190,13 +191,36 @@ public partial class Layer : IVisibleLimit
 
     public Task LoadAsync()
     {
-        if (Source is IRemoteHttpSource remoteHttpSource)
-            remoteHttpSource.HttpClientFactory = HttpClientFactory;
-        return Source.LoadAsync();
+        return LoadAsync(CancellationToken.None);
     }
 
-    public async Task RenderAsync(IGraphicsService graphicsService, Viewport viewport, int viewportSrid, Zoom zoom)
+    /// <summary>加载数据源，并把请求取消信号传递给支持取消的驱动。</summary>
+    /// <param name="cancellationToken">请求取消信号。</param>
+    /// <returns>加载任务。</returns>
+    /// <exception cref="OperationCanceledException">请求已取消。</exception>
+    public Task LoadAsync(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Source is IRemoteHttpSource remoteHttpSource)
+            remoteHttpSource.HttpClientFactory = HttpClientFactory;
+        return Source.LoadAsync(cancellationToken);
+    }
+
+    /// <summary>在请求级上下文中渲染本图层。</summary>
+    /// <param name="context">请求独占的图形目标、视口、缩放和取消信号，不能为 null。</param>
+    /// <returns>渲染任务；取消或异常时由调用方释放上下文资源。</returns>
+    /// <exception cref="ArgumentNullException">context 为 null。</exception>
+    /// <exception cref="OperationCanceledException">请求已取消。</exception>
+    public async Task RenderAsync(RenderContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var graphicsService = context.GraphicsService;
+        var viewport = context.Viewport;
+        var viewportSrid = context.Srid;
+        var zoom = context.Zoom;
+        var cancellationToken = context.CancellationToken;
+        cancellationToken.ThrowIfCancellationRequested();
+
         // 图层未启用或者不在显示级别
         if (!Enabled || !this.IsVisible(zoom))
         {
@@ -258,21 +282,49 @@ public partial class Layer : IVisibleLimit
         {
             case IVectorSource vectorSource:
             {
-                await RenderAsync(graphicsService, vectorSource, viewportExtent, viewportSrid, zoom,
-                    viewport.Width, viewport.Height, dataSourceExtent, environments);
+                await RenderAsync(context, vectorSource, viewportExtent, viewportSrid, dataSourceExtent, environments);
                 break;
             }
             case ITiledSource tiledSource:
             {
-                await RenderAsync(graphicsService, tiledSource, viewportExtent, viewportSrid, zoom, dataSourceExtent);
+                await RenderAsync(context, tiledSource, viewportExtent, viewportSrid, dataSourceExtent);
                 break;
             }
             case IRasterSource rasterSource:
             {
-                await RenderAsync(graphicsService, rasterSource, zoom, dataSourceExtent);
+                await RenderAsync(context, rasterSource, dataSourceExtent);
                 break;
             }
         }
+    }
+
+    /// <summary>使用指定图形目标渲染本图层；图形目标仍由调用方释放。</summary>
+    /// <param name="graphicsService">请求独占的图形目标。</param>
+    /// <param name="viewport">输出视口。</param>
+    /// <param name="viewportSrid">输出坐标系 EPSG 编号。</param>
+    /// <param name="zoom">缩放级别或比例尺。</param>
+    /// <param name="cancellationToken">请求取消信号。</param>
+    /// <returns>渲染任务。</returns>
+    /// <exception cref="OperationCanceledException">请求已取消。</exception>
+    public Task RenderAsync(IGraphicsService graphicsService, Viewport viewport, int viewportSrid, Zoom zoom,
+        CancellationToken cancellationToken)
+    {
+        // 兼容入口：不接管调用方图形目标的所有权，但把取消信号传给读取和绘制。
+        var context = new RenderContext(graphicsService, viewport, viewportSrid, zoom, cancellationToken);
+        return RenderAsync(context);
+    }
+
+    /// <summary>使用指定图形目标渲染本图层；图形目标仍由调用方释放。</summary>
+    /// <param name="graphicsService">请求独占的图形目标。</param>
+    /// <param name="viewport">输出视口。</param>
+    /// <param name="viewportSrid">输出坐标系 EPSG 编号。</param>
+    /// <param name="zoom">缩放级别或比例尺。</param>
+    /// <returns>渲染任务。</returns>
+    public Task RenderAsync(IGraphicsService graphicsService, Viewport viewport, int viewportSrid, Zoom zoom)
+    {
+        // 兼容入口：不接管调用方图形目标的所有权，也不提供取消信号。
+        var context = new RenderContext(graphicsService, viewport, viewportSrid, zoom);
+        return RenderAsync(context);
     }
 
     public Layer Clone()

@@ -52,7 +52,8 @@ public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanva
             style.RadiusOpacity?.Evaluate(context) != null ||
             !string.IsNullOrEmpty(style.Weight?.Evaluate(context)) ||
             !string.IsNullOrEmpty(style.Style?.Evaluate(context)))
-            throw new NotSupportedException("Text translation, radius, weight and style are not supported.");
+            throw new UnsupportedRenderingEffectException(
+                "Text translation, radius, weight and style are not supported.");
 
         switch (transform)
         {
@@ -65,7 +66,7 @@ public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanva
             case TextTransform.None:
                 break;
             default:
-                throw new ArgumentOutOfRangeException();
+                throw new UnsupportedRenderingEffectException($"Unsupported text transform '{transform}'.");
         }
 
         // ReSharper disable once InconsistentNaming
@@ -99,7 +100,7 @@ public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanva
 
         var alignValue = style.Align?.Evaluate(context);
         if (!string.IsNullOrEmpty(alignValue) && !Enum.TryParse<SKTextAlign>(alignValue, true, out _))
-            throw new NotSupportedException($"Unsupported text alignment '{alignValue}'.");
+            throw new UnsupportedRenderingEffectException($"Unsupported text alignment '{alignValue}'.");
         var align = Enum.TryParse<SKTextAlign>(alignValue, true, out var a) ? a : SKTextAlign.Center;
         graphics.DrawText(text, offsetX, offsetY, align, font, paint);
     }

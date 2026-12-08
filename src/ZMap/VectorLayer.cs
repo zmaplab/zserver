@@ -6,22 +6,26 @@ namespace ZMap;
 public partial class Layer
 {
     /// <summary>
-    /// 
+    /// 在请求级上下文中读取并绘制矢量数据；取消会中止流式读取并释放读取会话。
     /// </summary>
-    /// <param name="graphicsService"></param>
-    /// <param name="vectorSource"></param>
-    /// <param name="viewportExtent"></param>
-    /// <param name="viewportSrid"></param>
-    /// <param name="dataSourceExtent"></param>
-    /// <param name="zoom"></param>
-    /// <param name="height"></param>
-    /// <param name="environments"></param>
-    /// <param name="width"></param>
-    private async Task RenderAsync(IGraphicsService graphicsService, IVectorSource vectorSource,
+    /// <param name="context">请求独占的目标、视口、缩放和取消信号。</param>
+    /// <param name="vectorSource">矢量数据源。</param>
+    /// <param name="viewportExtent">输出视口范围。</param>
+    /// <param name="viewportSrid">输出坐标系 EPSG 编号。</param>
+    /// <param name="dataSourceExtent">转换到数据源坐标系后的读取范围。</param>
+    /// <param name="environments">样式表达式环境。</param>
+    private async Task RenderAsync(RenderContext context, IVectorSource vectorSource,
         Envelope viewportExtent, int viewportSrid,
-        Zoom zoom, int width, int height, Envelope dataSourceExtent, IReadOnlyDictionary<string, dynamic> environments
+        Envelope dataSourceExtent, IReadOnlyDictionary<string, dynamic> environments
     )
     {
+        var graphicsService = context.GraphicsService;
+        var zoom = context.Zoom;
+        var width = context.Viewport.Width;
+        var height = context.Viewport.Height;
+        var cancellationToken = context.CancellationToken;
+        cancellationToken.ThrowIfCancellationRequested();
+
         Envelope renderEnvelope;
 
         // 不同级别使用不同的 Buffer， 比如左右两个相领的图形， 右边图形绘制文字特别长， 但图形若没有交在左边， 会导到文字只显示部分
@@ -68,8 +72,9 @@ public partial class Layer
         // 建议是， 文字类等独立图层， 再合并到图层组中来保证渲染效果
         // 我们还是内存控制优先， 一个 bbox 覆盖的矢量数据量太大， 内存直接炸掉
         var styleSheet = DefaultStyleSheet;
-        await foreach (var feature in vectorSource.GetFeaturesAsync(renderEnvelope, Filter))
+        await foreach (var feature in vectorSource.GetFeaturesAsync(renderEnvelope, Filter, cancellationToken))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             using var featureScope = feature;
             if (feature == null || feature.IsEmpty)
             {
@@ -94,13 +99,15 @@ public partial class Layer
             {
                 foreach (var style in sg.Styles)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!style.IsVisible(zoom) || style is not VectorStyle vectorStyle ||
                         !style.Matches(expressionContext))
                     {
                         continue;
                     }
 
-                    graphicsService.Render(targetEnvelope, feature.Geometry, vectorStyle, expressionContext);
+                    graphicsService.Render(targetEnvelope, feature.Geometry, vectorStyle, expressionContext,
+                        cancellationToken);
                 }
             }
 

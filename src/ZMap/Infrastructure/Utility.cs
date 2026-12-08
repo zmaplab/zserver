@@ -113,21 +113,26 @@ public static partial class Utility
     }
 
     /// <summary>
-    /// 
+    /// 获取输出格式对应的缓存文件扩展名。历史别名先规范化，避免 png8/jpg 生成与内容不一致的扩展名。
     /// </summary>
-    /// <param name="format"></param>
-    /// <returns></returns>
+    /// <param name="format">请求的输出媒体类型；为空或无法识别时回退 .png。</param>
+    /// <returns>带点号的扩展名。</returns>
     public static string GetImageExtension(string format)
     {
-        return format switch
+        if (!ImageFormats.TryNormalize(format, out var mediaType))
+        {
+            return ".png";
+        }
+
+        return mediaType switch
         {
             "image/bmp" => ".bmp",
             "image/gif" => ".gif",
             "image/ico" => ".ico",
-            "image/jpeg" => ".jpeg",
-            "image/png" => ".png",
+            ImageFormats.Jpeg => ".jpeg",
+            ImageFormats.Png => ".png",
             "image/wbmp" => ".wbmp",
-            "image/webp" => ".webp",
+            ImageFormats.Webp => ".webp",
             "image/pkm" => ".pkm",
             "image/ktx" => ".ktx",
             "image/astc" => ".astc",

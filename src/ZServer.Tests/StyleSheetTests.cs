@@ -277,10 +277,11 @@ public class StyleSheetTests
         using (var paint = new TestLineRenderer(style).Paint())
             Assert.NotNull(paint.PathEffect);
         style.DashArray = StyleValueFactory.Constant(new[] { 1f, 2f, 3f });
-        Assert.Throws<ArgumentException>(() => new TestLineRenderer(style).Paint());
+        // 动态非法值和不支持的效果使用同一个客户端错误分类。
+        Assert.Throws<UnsupportedRenderingEffectException>(() => new TestLineRenderer(style).Paint());
         style.DashArray = null;
         style.GapWidth = StyleValueFactory.Constant<int?>(1);
-        Assert.Throws<NotSupportedException>(() => new TestLineRenderer(style).Paint());
+        Assert.Throws<UnsupportedRenderingEffectException>(() => new TestLineRenderer(style).Paint());
     }
 
     /// <summary>旧配置的 rotate 继续通过字体倾斜产生实际像素变化。</summary>

@@ -49,7 +49,7 @@ GET /wms
 | `bbox` | string | 是 | 地理范围 | 格式：`minX,minY,maxX,maxY` |
 | `width` | int | 是 | 输出图像宽度 | 像素值 |
 | `height` | int | 是 | 输出图像高度 | 像素值 |
-| `format` | string | 否 | 输出格式 | 默认 `image/png`，支持 `image/png`、`image/jpeg`、`image/webp` |
+| `format` | string | 否 | 输出格式 | 默认 `image/png`，支持 `image/png`、`image/jpeg`、`image/webp`。兼容别名 `image/png8`、`image/png; mode=8bit`、`image/png; mode=24bit` 按 `image/png` 输出，`image/jpg` 按 `image/jpeg` 输出；带其它参数的格式返回 `InvalidFormat` |
 | `transparent` | bool | 否 | 是否透明背景 | 默认 `false` |
 | `bgColor` | string | 否 | 背景色 | 十六进制，如 `0xFFFFFF` |
 | `time` | int | 否 | 时间戳 | 预留参数，暂未实现 |
@@ -93,6 +93,8 @@ Content-Length: <length>
 | `InvalidCRS` | 不支持的空间参考 |
 | `InvalidBBox` | 无效的地理范围 |
 | `InvalidDimension` | 无效的图像尺寸 |
+| `InvalidFormat` | 输出格式不受支持 |
+| `OperationNotSupported` | 请求的渲染效果不受支持 |
 | `QueryLayerError` | 图层查询失败 |
 | `403` | 权限不足 |
 | `InternalError` | 系统内部错误 |
@@ -167,7 +169,7 @@ GET /wmts
 | `tileMatrix` | string | 是 | 瓦片矩阵级别 | 缩放级别标识，如 `5` |
 | `tileRow` | int | 是 | 瓦片行号 |  |
 | `tileCol` | int | 是 | 瓦片列号 |  |
-| `format` | string | 否 | 瓦片格式 | 默认 `image/png` |
+| `format` | string | 否 | 瓦片格式 | 默认 `image/png`，支持 `image/png`、`image/webp`（透明）和 `image/jpeg`（白色不透明背景）；兼容 `png8`/`mode=8bit`/`jpg` 别名 |
 | `tileMatrixSet` | string | 是 | 瓦片矩阵集 | `EPSG:4326`、`EPSG:3857` 等 |
 | `Z_FILTER` | string | 否 | 过滤条件 | SQL WHERE 条件，多图层用分号分隔 |
 | `bordered` | bool | 否 | 是否添加边框 | 默认 `false` |
@@ -228,7 +230,7 @@ GET /xyz/{layers}?x={x}&y={y}&z={z}
 | `x` | int | 查询参数 | 是 | 瓦片列号 |
 | `y` | int | 查询参数 | 是 | 瓦片行号 |
 | `z` | string | 查询参数 | 是 | 缩放级别 |
-| `format` | string | 查询参数 | 否 | 瓦片格式，默认 `image/png` |
+| `format` | string | 查询参数 | 否 | 瓦片格式，默认 `image/png`；支持 `image/png`、`image/webp`（透明）和 `image/jpeg`（白色不透明背景），并兼容 `png8`/`jpg` 别名 |
 | `tileMatrixSet` | string | 查询参数 | 否 | 瓦片矩阵集，默认 `3857`（会自动补全为 EPSG:3857） |
 | `style` | string | 查询参数 | 否 | 样式名称 |
 | `Z_FILTER` | string | 查询参数 | 否 | 过滤条件 |
@@ -364,6 +366,8 @@ ZServer 使用统一的异常响应格式：
 | `InvalidBBox` | 400 | 地理范围无效 |
 | `InvalidDimension` | 400 | 图像尺寸无效 |
 | `InvalidTileMatrixSet` | 400 | 瓦片矩阵集无效 |
+| `InvalidFormat` | 400 | 输出格式不受支持 |
+| `OperationNotSupported` | 400 | 请求的渲染效果不受支持 |
 | `403` | 403 | 权限不足 |
 | `InternalError` | 500 | 系统内部错误 |
 | `-1` | 400 | WKT 解析失败 |

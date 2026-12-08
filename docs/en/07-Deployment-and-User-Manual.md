@@ -666,3 +666,16 @@ A:
 3. Backup your configuration files and cache
 4. Deploy the new version
 5. Verify with health check and test tile requests
+
+**Q: How should request cancellation and Orleans timeouts be configured?**
+
+A: Cancellation after a client disconnect is cooperative. The API forwards
+`HttpContext.RequestAborted` through Orleans, the services, map, layers and data
+sources, but Orleans does not wait for the silo to acknowledge cancellation by
+default. If `MessagingOptions.ResponseTimeout` fires first, the cancellation is
+surfaced as `InternalError` because it cannot be distinguished from a client
+abort. For long-running layers, measure real render time and raise
+`ResponseTimeout` accordingly, and do not treat every `InternalError` as a
+rendering bug. Cancellation guarantees no successful empty image, no successful
+cache write and deterministic release of the canvas/readers; it does not
+interrupt an in-flight synchronous native read.

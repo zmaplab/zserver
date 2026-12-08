@@ -261,7 +261,7 @@ services:
 | `bbox` | string | 是 | 地理范围 | 格式：`minX,minY,maxX,max5` |
 | `width` | int | 是 | 输出图像宽度 | 像素值 |
 | `height` | int | 是 | 输出图像高度 | 像素值 |
-| `format` | string | 否 | 输出格式 | 默认 `image/png`，支持 `image/png`、`image/jpeg` |
+| `format` | string | 否 | 输出格式 | 默认 `image/png`，支持 `image/png`、`image/jpeg`、`image/webp`。别名 `image/png8`、`image/png; mode=8bit`、`image/jpg` 会规范化为对应的标准媒体类型；带未知参数的格式返回 `InvalidFormat` |
 | `transparent` | bool | 否 | 是否透明 | 默认 `false` |
 | `bgColor` | string | 否 | 背景色 | 十六进制颜色，如 `0xFFFFFF` |
 | `Z_FILTER` | string | 否 | 过滤条件 | SQL WHERE 条件 |
@@ -330,7 +330,7 @@ GET /wms?request=GetMap&layers=polygon&srs=EPSG:4326&bbox=123.3984375,27.7734375
 | `tileMatrix` | string | 是 | 瓦片矩阵 | 缩放级别标识 |
 | `tileRow` | int | 是 | 瓦片行号 |  |
 | `tileCol` | int | 是 | 瓦片列号 |  |
-| `format` | string | 否 | 瓦片格式 | 默认 `image/png` |
+| `format` | string | 否 | 瓦片格式 | 默认 `image/png`，支持 `image/png`、`image/webp`（透明）和 `image/jpeg`（白色不透明背景） |
 | `tileMatrixSet` | string | 是 | 瓦片矩阵集 | 如 `EPSG:4326`、`EPSG:3857` |
 | `Z_FILTER` | string | 否 | 过滤条件 |  |
 

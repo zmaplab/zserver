@@ -125,7 +125,7 @@ Task<byte[]> GetMapAsync(
    - Validate that required parameters (SERVICE, REQUEST, LAYERS, BBOX, SRS, WIDTH, HEIGHT) are present.
    - Validate BBOX format: must be 4 comma-separated numeric values (minx, miny, maxx, maxy).
    - Validate WIDTH and HEIGHT are positive integers within maximum limits.
-   - Validate FORMAT is a supported MIME type (image/png, image/jpeg, image/gif).
+   - Validate FORMAT is a supported MIME type (`image/png`, `image/jpeg`, `image/webp`), normalizing the legacy aliases `image/png8`, `image/png; mode=8bit` and `image/jpg`; reject unknown parameters.
 
 2. **Layer Resolution**:
    - Parse the comma-separated LAYERS parameter.

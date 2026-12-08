@@ -16,7 +16,7 @@ public class FillRenderer(FillStyle style) : SkiaRenderer, IFillRenderer<SKCanva
         var antialias = Style.Antialias;
         var translation = Style.Translate?.Evaluate(context);
         if (translation != null && Array.Exists(translation, x => x != 0))
-            throw new NotSupportedException("Fill translation is not supported.");
+            throw new UnsupportedRenderingEffectException("Fill translation is not supported.");
 
         return new SKPaint
         {

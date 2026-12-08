@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Threading;
 using MessagePack;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -84,8 +85,49 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
         return Task.CompletedTask;
     }
 
-    public async Task<ImageData> GetImageAsync(string matrix, int col, int row)
+    /// <summary>
+    /// 初始化 TIFF 快照，并在进入和完成时观察请求取消。
+    /// </summary>
+    /// <param name="cancellationToken">请求取消信号。</param>
+    /// <returns>初始化任务。</returns>
+    /// <remarks>
+    /// TIFF 头解析和文件打开是同步原生读取，本身不可中断；取消只在开始前和完成后检查。
+    /// 完成后的取消不会回滚已建立的快照，快照仍由数据源生命周期管理。
+    /// </remarks>
+    /// <exception cref="OperationCanceledException">进入或完成初始化时请求已取消。</exception>
+    public Task LoadAsync(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var task = LoadAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+        return task;
+    }
+
+    /// <summary>
+    /// 读取指定矩阵行列的瓦片，并在读取和写缓存期间观察请求取消。
+    /// </summary>
+    /// <param name="matrix">瓦片矩阵标识。</param>
+    /// <param name="col">瓦片列号。</param>
+    /// <param name="row">瓦片行号。</param>
+    /// <returns>瓦片影像；越界或不存在时返回 null。</returns>
+    public Task<ImageData> GetImageAsync(string matrix, int col, int row)
+    {
+        return GetImageAsync(matrix, col, row, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// 读取指定矩阵行列的瓦片，并在读取前后与写缓存期间观察请求取消。
+    /// </summary>
+    /// <param name="matrix">瓦片矩阵标识。</param>
+    /// <param name="col">瓦片列号。</param>
+    /// <param name="row">瓦片行号。</param>
+    /// <param name="cancellationToken">请求取消信号。</param>
+    /// <returns>瓦片影像；越界或不存在时返回 null。</returns>
+    /// <remarks>TIFF 解码是同步原生读取，本身不可中断；取消在开始前、解码后和写缓存期间检查。</remarks>
+    /// <exception cref="OperationCanceledException">请求已取消；不会发布未完成的缓存文件。</exception>
+    public async Task<ImageData> GetImageAsync(string matrix, int col, int row, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         FilePolicy?.Validate(_file);
         var stopwatch = Stopwatch.StartNew();
         stopwatch.Start();
@@ -116,7 +158,7 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
                 row,
                 col,
                 matrix, stopwatch.ElapsedMilliseconds);
-            var cachedBytes = await File.ReadAllBytesAsync(tuple.FullPath);
+            var cachedBytes = await File.ReadAllBytesAsync(tuple.FullPath, cancellationToken);
             var array = MessagePackSerializer.Deserialize<int[]>(cachedBytes);
             return new ImageData(array, ImageDataType.Pixels, GridSet.TileWidth, GridSet.TileHeight);
         }
@@ -163,6 +205,7 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
         var tiff = _snapshot.Tiff;
         var ifd = tiff.ImageFileDirectories.ElementAt(tileNumber);
         var bytes = await tiff.GetBytesAsync(byteAccessor, tileNumber, col, row);
+        cancellationToken.ThrowIfCancellationRequested();
         int[] tileBuffer;
         if (tiff.ImageFileDirectories.ElementAt(0).Compression == 5)
         {
@@ -194,7 +237,8 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
             var temporaryPath = $"{tuple.FullPath}.{Guid.NewGuid():N}.tmp";
             try
             {
-                await File.WriteAllBytesAsync(temporaryPath, data);
+                await File.WriteAllBytesAsync(temporaryPath, data, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 File.Move(temporaryPath, tuple.FullPath);
             }
             catch (IOException) when (File.Exists(tuple.FullPath))

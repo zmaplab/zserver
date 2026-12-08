@@ -1,4 +1,5 @@
 ﻿using System.Net.Http;
+using System.Threading;
 using System.Xml.Linq;
 using ZMap.TileGrid;
 
@@ -18,17 +19,21 @@ public class WmtsService(
     /// <param name="version">请求版本；首版输出 1.0.0 兼容文档。</param>
     /// <param name="format">请求格式；仅用于诊断。</param>
     /// <param name="arguments">请求扩展参数。</param>
+    /// <param name="cancellationToken">请求取消信号。</param>
     /// <returns>XML 能力文档或协议错误；未授权目标不会出现在文档中。</returns>
     public async ValueTask<MapResult> GetCapabilitiesAsync(string version, string format,
-        IDictionary<string, object> arguments)
+        IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var targets = await layerQueryService.GetPublishedTargetsAsync(ServiceType.WMTS, traceIdentifier);
+            cancellationToken.ThrowIfCancellationRequested();
             var authorized = new List<LayerCapability>();
             foreach (var target in targets)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (await IsAuthorizedAsync(target, traceIdentifier))
                 {
                     authorized.Add(target);
@@ -36,6 +41,16 @@ public class WmtsService(
             }
 
             var gridSets = await gridSetStore.GetAllAsync();
+            var capabilities = graphicsServiceProvider?.GetCapabilities() ?? ImageBackendCapabilities.Unrestricted;
+            // 不透明格式（例如 JPEG）按白色背景输出，仍可合法提供瓦片；因此广告后端支持的全部格式。
+            // 不存在“全部格式都不支持透明时回退广告一个会被拒绝的格式”的分支。
+            var imageFormats = capabilities.AdvertisedFormats;
+            if (imageFormats.Count == 0)
+            {
+                Logger.Value.LogError("[{TraceIdentifier}] 图片后端 {Backend} 没有可广告的输出格式",
+                    traceIdentifier, capabilities.Id);
+                return new MapResult(Stream.Null, "InternalError", "No image format is available.");
+            }
             var advertised = authorized
                 .Where(target => target.Srids.Count > 0 && gridSets.Any(grid => target.Srids.Contains(grid.SRID)))
                 .ToList();
@@ -61,11 +76,15 @@ public class WmtsService(
                         CreateOperation(ows, xlink, "GetCapabilities", serviceUrl),
                         CreateOperation(ows, xlink, "GetTile", serviceUrl)),
                     new XElement(ns + "Contents",
-                        advertised.Select(target => CreateLayerElement(ns, ows, target, gridSets)),
+                        advertised.Select(target => CreateLayerElement(ns, ows, target, gridSets, imageFormats)),
                         gridSets.Select(gridSet => CreateTileMatrixSetElement(ns, ows, gridSet)))));
             var bytes = Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
                                              document.ToString());
             return new MapResult(new MemoryStream(bytes), null, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception exception)
         {
@@ -118,7 +137,7 @@ public class WmtsService(
     }
 
     private static XElement CreateLayerElement(XNamespace ns, XNamespace ows, LayerCapability target,
-        IReadOnlyList<GridSet> gridSets)
+        IReadOnlyList<GridSet> gridSets, IReadOnlyList<string> imageFormats)
     {
         var element = new XElement(ns + "Layer",
             new XElement(ows + "Title", target.Name),
@@ -134,7 +153,11 @@ public class WmtsService(
             index++;
         }
 
-        element.Add(new XElement(ns + "Format", "image/png"));
+        element.Add(new XElement(ns + "Format", imageFormats[0]));
+        foreach (var imageFormat in imageFormats.Skip(1))
+        {
+            element.Add(new XElement(ns + "Format", imageFormat));
+        }
         // 只链接目标明确支持的 SRID；空集合不回退为全部网格集。
         foreach (var gridSet in gridSets)
         {
@@ -173,10 +196,24 @@ public class WmtsService(
         return element;
     }
 
+    /// <summary>执行 WMTS GetTile，并在读取、渲染和缓存写出期间观察取消。</summary>
+    /// <param name="layers">请求的图层目标。</param>
+    /// <param name="styles">与目标对应的样式列表。</param>
+    /// <param name="format">输出媒体类型；必须由当前图片后端声明支持。</param>
+    /// <param name="tileMatrixSet">网格集名称。</param>
+    /// <param name="tileMatrix">瓦片矩阵标识。</param>
+    /// <param name="tileRow">瓦片行号。</param>
+    /// <param name="tileCol">瓦片列号。</param>
+    /// <param name="zFilter">与目标对应的请求过滤。</param>
+    /// <param name="arguments">请求扩展参数。</param>
+    /// <param name="cancellationToken">请求取消信号；取消的瓦片不会写入成功缓存。</param>
+    /// <returns>成功瓦片流或协议错误。</returns>
+    /// <exception cref="OperationCanceledException">请求已取消。</exception>
     public async ValueTask<MapResult> GetTileAsync(string layers, string styles,
         string format,
         string tileMatrixSet, string tileMatrix, int tileRow,
-        int tileCol, string zFilter, IDictionary<string, object> arguments)
+        int tileCol, string zFilter, IDictionary<string, object> arguments,
+        CancellationToken cancellationToken = default)
     {
         var traceIdentifier = arguments.GetTraceIdentifier();
         string displayUrl = null;
@@ -184,6 +221,26 @@ public class WmtsService(
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(format))
+            {
+                return new MapResult(Stream.Null, "InvalidFormat", "No tile format requested");
+            }
+
+            // 必须在读取共享缓存前规范化并拒绝未知格式，避免旧缓存或回退编码被当成成功响应。
+            var capabilities = graphicsServiceProvider?.GetCapabilities() ?? ImageBackendCapabilities.Unrestricted;
+            if (!ImageFormats.TryNormalize(format, out var mediaType) ||
+                !capabilities.SupportsFormat(mediaType))
+            {
+                Logger.Value.LogWarning("[{TraceIdentifier}] 图片后端 {Backend} 不支持格式 {Format}",
+                    traceIdentifier, capabilities.Id, format);
+                return new MapResult(Stream.Null, "InvalidFormat",
+                    "The requested output format is not supported.");
+            }
+
+            // JPEG 等不能表达 alpha 的格式按不透明输出：使用白色背景，而不是拒绝请求或输出黑底。
+            var transparent = capabilities.SupportsTransparentBackground(mediaType);
+
             if (string.IsNullOrEmpty(layers))
             {
                 displayUrl = GetTileDisplayUrl(traceIdentifier, layers, styles, format, tileMatrixSet, tileMatrix,
@@ -213,7 +270,8 @@ public class WmtsService(
 
             var bordered = arguments.TryGetValue("Bordered", out var b) && (bool)b;
             var version = arguments.TryGetValue("ConfigurationVersion", out var v) ? v as string : null;
-            var tuple = Utility.GetWmtsPath(layers, zFilter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
+            // 缓存键和缓存扩展名都使用规范化媒体类型，别名请求命中同一份瓦片。
+            var tuple = Utility.GetWmtsPath(layers, zFilter, mediaType, tileMatrixSet, tileMatrix, tileRow, tileCol,
                 bordered, styles, version);
             if (string.IsNullOrEmpty(tuple.FullPath))
             {
@@ -222,13 +280,6 @@ public class WmtsService(
                 Logger.Value.LogError("{Url}, wmts key is empty", displayUrl);
                 return new MapResult(Stream.Null, "WMTSKeyIsEmpty",
                     "wmts key is empty");
-            }
-
-            var folder = Path.GetDirectoryName(tuple.FullPath);
-            // TODO: 优化减小磁盘 IO
-            if (folder != null && !Directory.Exists(folder))
-            {
-                Directory.CreateDirectory(folder);
             }
 
             var gridSetEnvelope = gridSet.GetEnvelope(tileMatrix, tileCol, tileRow);
@@ -305,7 +356,7 @@ public class WmtsService(
             // 每次请求都必须完成全部图层授权后才能读取共享缓存。
             // 已存在的 0 字节文件视为上次失败留下的无效缓存，不得作为成功响应返回。
             if (File.Exists(tuple.FullPath) && new FileInfo(tuple.FullPath).Length > 0)
-                return new MapResult(File.OpenRead(tuple.FullPath), null, null);
+                return new MapResult(File.OpenRead(tuple.FullPath), null, null, null, mediaType);
 #endif
 
             var scale = gridSetEnvelope.ScaleDenominator;
@@ -316,7 +367,7 @@ public class WmtsService(
                 Extent = gridSetEnvelope.Extent,
                 Width = gridSet.TileWidth,
                 Height = gridSet.TileHeight,
-                Transparent = true,
+                Transparent = transparent,
                 Bordered = bordered
             };
 
@@ -325,8 +376,8 @@ public class WmtsService(
                 .SetSrid(gridSet.SRID)
                 .SetZoom(new Zoom(scale, ZoomUnits.Scale))
                 .SetGraphicsContextFactory(graphicsServiceProvider)
-                .AddLayers(layerList);
-            var image = await map.GetImageAsync(viewport, format);
+                .AddLayers(layerList, cancellationToken);
+            var image = await map.GetImageAsync(viewport, mediaType, cancellationToken);
             if (image == null || ReferenceEquals(image, Stream.Null) || image.CanSeek && image.Length == 0)
             {
                 if (image != null)
@@ -340,15 +391,35 @@ public class WmtsService(
 
             try
             {
-                await WriteCacheAsync(tuple.FullPath, image);
+                cancellationToken.ThrowIfCancellationRequested();
+                await WriteCacheAsync(tuple.FullPath, image, cancellationToken);
                 image.Seek(0, SeekOrigin.Begin);
-                return new MapResult(image, null, null);
+                return new MapResult(image, null, null, null, mediaType);
             }
             catch
             {
                 await image.DisposeAsync();
                 throw;
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // 客户端取消：不得写入成功缓存，也不得返回部分瓦片。
+            throw;
+        }
+        catch (ImageFormatNotSupportedException exception)
+        {
+            Logger.Value.LogWarning("[{TraceIdentifier}] 图片格式 {Format} 不受支持", traceIdentifier, exception.Format);
+            return new MapResult(Stream.Null, "InvalidFormat",
+                "The requested output format is not supported.");
+        }
+        catch (UnsupportedRenderingEffectException exception)
+        {
+            // 动态样式命中后端不支持的效果或非法值：明确拒绝；其余 NotSupportedException 由兜底映射为内部错误。
+            Logger.Value.LogWarning("[{TraceIdentifier}] 渲染效果不受支持：{Message}", traceIdentifier,
+                exception.Message);
+            return new MapResult(Stream.Null, "OperationNotSupported",
+                "The requested rendering feature is not supported.");
         }
         catch (Exception e)
         {
@@ -363,30 +434,101 @@ public class WmtsService(
         }
     }
 
-    // 使用同目录临时文件，使读取者只观察到完整文件；失败时清理临时文件。
-    internal static async Task WriteCacheAsync(string path, Stream image)
+    // 使用同目录临时文件，使读取者只观察到完整文件；失败时清理临时文件和本次创建的空目录。
+    /// <summary>把完整图像写入同目录临时文件后原子发布；取消或失败时不留下最终文件或空目录。</summary>
+    /// <param name="path">最终缓存路径。</param>
+    /// <param name="image">完整图像流。</param>
+    /// <param name="cancellationToken">请求取消信号。</param>
+    /// <returns>写入任务。</returns>
+    /// <exception cref="ArgumentException">path 为空。</exception>
+    /// <exception cref="ArgumentNullException">image 为 null。</exception>
+    /// <exception cref="InvalidOperationException">图像为空。</exception>
+    /// <exception cref="OperationCanceledException">请求已取消；临时文件和空目录被删除。</exception>
+    internal static async Task WriteCacheAsync(string path, Stream image, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(image);
         if (ReferenceEquals(image, Stream.Null) || image.CanSeek && image.Length == 0)
             throw new InvalidOperationException("Refusing to cache an empty image.");
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var directory = Path.GetDirectoryName(path);
+        // 只在真正写缓存时创建目录：渲染失败或取消的请求不会留下空目录。
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
 
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await using (var output = CreateTemporaryFile(temporary))
             {
-                await image.CopyToAsync(output);
+                await image.CopyToAsync(output, cancellationToken);
                 if (output.Length == 0)
                     throw new InvalidOperationException("Refusing to cache an empty image.");
             }
 
+            // 最后一步发布前再次检查，取消时只清理临时文件。
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporary, path, overwrite: true);
         }
         finally
         {
             if (File.Exists(temporary))
                 File.Delete(temporary);
+            // 取消或失败后本次创建的目录可能为空；只尝试删除叶子目录，避免与其它写入者竞争父目录。
+            if (!File.Exists(path))
+                TryDeleteEmptyDirectory(directory);
+        }
+    }
+
+    /// <summary>创建缓存临时文件；并发请求清理空目录后自动重建父目录一次。</summary>
+    /// <param name="path">临时文件完整路径。</param>
+    /// <returns>独占写入的文件流。</returns>
+    /// <exception cref="DirectoryNotFoundException">重建父目录后仍然失败。</exception>
+    private static FileStream CreateTemporaryFile(string path)
+    {
+        try
+        {
+            return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // 另一个失败的请求可能刚清理了空目录；重建一次后重试，避免把并发清理变成请求失败。
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        }
+    }
+
+    /// <summary>尽力删除空的缓存叶子目录；被其它写入者占用时保持原状。</summary>
+    /// <param name="directory">待检查的目录；为空或不存在时忽略。</param>
+    private static void TryDeleteEmptyDirectory(string directory)
+    {
+        if (string.IsNullOrEmpty(directory))
+        {
+            return;
+        }
+
+        try
+        {
+            if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
+            {
+                Directory.Delete(directory);
+            }
+        }
+        catch (IOException)
+        {
+            // 其它请求正在同一目录写入：保留目录即可，失败响应已由调用方决定。
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // 目录不可删除时同样保留；不掩盖原始写入/取消异常。
         }
     }
 

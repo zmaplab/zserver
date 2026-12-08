@@ -64,7 +64,7 @@ Renders a map image for the specified parameters.
 | `BBOX` | Yes | Bounding box: `minx,miny,maxx,maxy` in CRS units | — |
 | `WIDTH` | Yes | Output image width in pixels | — |
 | `HEIGHT` | Yes | Output image height in pixels | — |
-| `FORMAT` | Yes | Output image format. Supported: `image/png`, `image/jpeg`, `image/gif` | — |
+| `FORMAT` | Yes | Output image format. Supported: `image/png`, `image/jpeg`, `image/webp`. Legacy aliases `image/png8`, `image/png; mode=8bit`, `image/png; mode=24bit` are normalized to `image/png`, and `image/jpg` to `image/jpeg`; formats with unknown parameters are rejected with `InvalidFormat` | — |
 | `TRANSPARENT` | No | Whether the background should be transparent (`TRUE`/`FALSE`) | `FALSE` |
 | `BGCOLOR` | No | Background color as hex (e.g., `0xFFFFFF`) | `0xFFFFFF` |
 | `EXCEPTIONS` | No | Exception format | `application/vnd.ogc.se_xml` |
@@ -87,7 +87,7 @@ GET /wms?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0
 
 | Status Code | Content-Type | Description |
 |-------------|--------------|-------------|
-| `200` | `image/png`, `image/jpeg`, or `image/gif` | Rendered map image |
+| `200` | `image/png`, `image/jpeg`, or `image/webp` | Rendered map image |
 | `400` | `application/vnd.ogc.se_xml` | Invalid parameters (OGC exception XML) |
 | `403` | `application/json` | Access denied (when authorization enabled) |
 
@@ -196,7 +196,7 @@ Returns a single tile image.
 | `VERSION` | No | WMTS version | `1.0.0` |
 | `LAYER` | Yes | Layer name | — |
 | `STYLE` | No | Style name | Default style |
-| `FORMAT` | Yes | Output format (`image/png`, `image/jpeg`) | — |
+| `FORMAT` | Yes | Output format. `image/png` and `image/webp` keep transparency; `image/jpeg` is written on an opaque white background (`image/png`, `image/jpeg`, aliases `image/png8`/`image/jpg` accepted) | — |
 | `TILEMATRIXSET` | Yes | Tile matrix set (`GlobalCRS84Pixel`, `GoogleMapsCompatible`) | — |
 | `TILEMATRIX` | Yes | Tile matrix (zoom level) | — |
 | `TILEROW` | Yes | Tile row index | — |
@@ -219,7 +219,7 @@ GET /wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0
 
 | Status Code | Content-Type | Description |
 |-------------|--------------|-------------|
-| `200` | `image/png` or `image/jpeg` | Tile image (256×256 or configured size) |
+| `200` | `image/png`, `image/jpeg`, or `image/webp` | Tile image (256×256 or configured size) |
 | `400` | XML | Invalid parameters |
 | `404` | — | Tile not found in configured bounds |
 
@@ -250,7 +250,7 @@ GET /xyz/{layers}?x={x}&y={y}&z={z}
 | `x` | Yes | Tile column index | — |
 | `y` | Yes | Tile row index | — |
 | `z` | Yes | Zoom level | — |
-| `format` | No | Output format | `image/png` |
+| `format` | No | Output format (`image/png` default; `image/jpeg` is opaque, `image/webp` supports transparency) | `image/png` |
 
 **Example:**
 

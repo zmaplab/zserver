@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,17 +21,17 @@ namespace ZServer.Grains.WMS;
 public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider services) : Grain, IWMSGrain
 {
     public async ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
-        IDictionary<string, object> arguments)
+        IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
     {
         using var lease = snapshots.Acquire();
         var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-        using var result = await wmsService.GetCapabilitiesAsync(version, format, arguments);
+        using var result = await wmsService.GetCapabilitiesAsync(version, format, arguments, cancellationToken);
         if (!result.IsSuccess())
         {
             return ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
         }
 
-        var bytes = await result.Stream.ToArrayAsync();
+        var bytes = await result.Stream.ToArrayAsync(cancellationToken);
         return ZServerResponseFactory.Ok(bytes, "application/vnd.ogc.wms_xml");
     }
 
@@ -57,13 +58,14 @@ public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider service
     /// </summary>
     public async ValueTask<ZServerResponse> GetMapAsync(string layers, string styles, string srs, string bbox,
         int width, int height, string format, bool transparent, string bgColor, int time,
-        string formatOptions, string cqlFilter, IDictionary<string, object> arguments)
+        string formatOptions, string cqlFilter, IDictionary<string, object> arguments,
+        CancellationToken cancellationToken = default)
     {
         using var lease = snapshots.Acquire();
         var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
         using var result = await wmsService.GetMapAsync(layers, styles, srs, bbox, width, height, format,
             transparent, bgColor, time,
-            formatOptions, cqlFilter, arguments);
+            formatOptions, cqlFilter, arguments, cancellationToken);
 
         if (!result.IsSuccess())
         {
@@ -71,20 +73,22 @@ public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider service
         }
 
         var stream = result.Stream;
-        var bytes = await stream.ToArrayAsync();
-        return ZServerResponseFactory.Ok(bytes, format);
+        var bytes = await stream.ToArrayAsync(cancellationToken);
+        // 使用服务返回的规范化媒体类型，保证 Content-Type 与实际编码一致。
+        return ZServerResponseFactory.Ok(bytes, result.ContentType ?? format);
     }
 
     public async ValueTask<ZServerResponse> GetFeatureInfoAsync(string layers, string srs, string bbox, int width,
         int height,
         string infoFormat, int featureCount,
-        double x, double y, IDictionary<string, object> arguments, string styles = null, string cqlFilter = null)
+        double x, double y, IDictionary<string, object> arguments, string styles = null, string cqlFilter = null,
+        CancellationToken cancellationToken = default)
     {
         using var lease = snapshots.Acquire();
         var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
         var modeState = await wmsService.GetFeatureInfoAsync(layers, srs, bbox,
             width, height, infoFormat, featureCount,
-            x, y, arguments, styles, cqlFilter);
+            x, y, arguments, styles, cqlFilter, cancellationToken);
 
         if (!string.IsNullOrEmpty(modeState.Code) || modeState.Features == null)
         {

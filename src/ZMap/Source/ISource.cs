@@ -1,3 +1,5 @@
+using System.Threading;
+
 namespace ZMap.Source;
 
 /// <summary>
@@ -33,6 +35,14 @@ public interface ISource : IDisposable
     /// </summary>
     /// <returns></returns>
     Task LoadAsync();
+
+    /// <summary>
+    /// 初始化数据源，并在加载期间观察请求取消。
+    /// </summary>
+    /// <param name="cancellationToken">请求取消信号。</param>
+    /// <returns>初始化任务。</returns>
+    /// <remarks>默认实现转发到无取消参数的重载，已有外部数据源实现保持兼容；实现应重写以支持取消。</remarks>
+    Task LoadAsync(CancellationToken cancellationToken) => LoadAsync();
 
     /// <summary>
     /// 复制数据源对象
