@@ -1,0 +1,2 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Request and protocol regression coverage"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Check auth and error boundaries"}
