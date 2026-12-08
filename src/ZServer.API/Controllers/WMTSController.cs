@@ -62,8 +62,11 @@ public class WMTSController(
         var cancellationToken = HttpContext.RequestAborted;
         try
         {
-            if (string.Equals(request, "GetCapabilities", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(request?.Trim(), "GetCapabilities", StringComparison.OrdinalIgnoreCase))
             {
+                // 首版只生成 WMTS 1.0.0 能力文档；缺失或空版本仍按 1.0.0 处理，
+                // 不把客户端版本字符串原样交给文档生成器。
+                version = string.IsNullOrWhiteSpace(version) ? "1.0.0" : version.Trim();
                 var capabilitiesGrain = clusterClient.GetGrain<IWMTSGrain>("capabilities");
                 var capabilities = await capabilitiesGrain.GetCapabilitiesAsync(version, format,
                     new Dictionary<string, object>

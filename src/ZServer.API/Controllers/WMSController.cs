@@ -69,24 +69,26 @@ public class WMSController(
     [HttpGet]
     public async Task GetAsync(
         [StringLength(25), Required] string request,
-        [StringLength(255)] string layers,
-        [StringLength(255)] string styles,
-        [StringLength(15)] string srs,
-        [StringLength(100)] string bbox,
-        int width,
-        int height,
-        [StringLength(100)] string format,
-        bool transparent,
-        [StringLength(25)] string bgColor,
-        int time,
+        // GetCapabilities 只要求 REQUEST；其余参数必须可省略，不能因为缺少 GetMap/GetFeatureInfo
+        // 专用参数而在模型绑定阶段返回 400。
+        [StringLength(255)] string layers = null,
+        [StringLength(255)] string styles = null,
+        [StringLength(15)] string srs = null,
+        [StringLength(100)] string bbox = null,
+        int width = 0,
+        int height = 0,
+        [StringLength(100)] string format = null,
+        bool transparent = false,
+        [StringLength(25)] string bgColor = null,
+        int time = 0,
         [FromQuery(Name = "Z_FILTER"), StringLength(2048)]
-        string filter,
+        string filter = null,
         [FromQuery(Name = "FORMAT_OPTIONS"), StringLength(100)]
-        string formatOptions,
-        [StringLength(255)] string exceptions,
+        string formatOptions = null,
+        [StringLength(255)] string exceptions = null,
         [FromQuery(Name = "INFO_FORMAT"), StringLength(100)]
-        string infoFormat,
-        float x, float y, int featureCount = 1, int buffer = 0, bool bordered = false,
+        string infoFormat = null,
+        float x = 0, float y = 0, int featureCount = 1, int buffer = 0, bool bordered = false,
         [FromQuery(Name = "SD")] string sd = null, [FromQuery(Name = "VERSION")] string version = "1.1.1")
     {
         var callerIdentity = await CallerContext.CaptureAsync(HttpContext);
@@ -207,6 +209,8 @@ public class WMSController(
             }
             case "GETCAPABILITIES":
             {
+                // 首版固定生成 WMS 1.1.1 文档；缺失或空版本仍按 1.1.1 处理。
+                version = string.IsNullOrWhiteSpace(version) ? "1.1.1" : version.Trim();
                 if (options.Value.WmsCluster)
                 {
                     var grain = clusterClient.GetGrain<IWMSGrain>(0);
