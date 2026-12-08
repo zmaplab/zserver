@@ -1,0 +1,2 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Concurrent refresh and resource disposal checks"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Candidate failure and readiness semantics"}
