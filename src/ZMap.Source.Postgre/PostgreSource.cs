@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -13,6 +14,7 @@ using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Npgsql;
 using ZMap.Infrastructure;
+using ZMap.Model;
 
 namespace ZMap.Source.Postgre;
 
@@ -173,6 +175,175 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         {
             throw new ArgumentException("Invalid database identifier.", field, exception);
         }
+    }
+
+    /// <summary>
+    /// 发现数据集 SRID、估算范围、几何类型与字段列表，供 V2 数据源目录构建候选快照。
+    /// </summary>
+    /// <param name="cancellationToken">候选构建取消信号。</param>
+    /// <returns>不含连接凭据的元数据。</returns>
+    /// <exception cref="ArgumentException">数据集定义或表/几何列不合法。</exception>
+    /// <exception cref="OperationCanceledException">发现过程被取消。</exception>
+    internal async Task<PostgreSourceMetadata> DiscoverMetadataAsync(CancellationToken cancellationToken)
+    {
+        ValidateDefinition(true);
+        using var lease = _pools.Cache.Acquire((ProfileId ?? "", ConnectionString), static profile =>
+        {
+            var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
+            builder.UseNetTopologySuite();
+            return builder.Build();
+        });
+        await using var connection = await lease.Resource.OpenConnectionAsync(cancellationToken);
+
+        var relation = await ReadRelationAsync(connection, cancellationToken);
+        var fields = await ReadFieldsAsync(connection, cancellationToken);
+        if (fields.Count == 0)
+        {
+            throw new DatasetValidationException(0, nameof(Table), "Table was not found or has no columns.");
+        }
+
+        if (!fields.TryGetValue(Geometry.ToLowerInvariant(), out var geometry) || !geometry.Readable ||
+            geometry.Type is not ("geometry" or "geography"))
+        {
+            throw new DatasetValidationException(0, nameof(Geometry),
+                "A readable geometry or geography column is required.");
+        }
+
+        var srid = await ReadSridAsync(connection, relation, cancellationToken);
+        var geometryType = await ReadGeometryTypeAsync(connection, relation, cancellationToken);
+        var extent = await ReadEstimatedExtentAsync(connection, relation, cancellationToken);
+
+        return new PostgreSourceMetadata(
+            srid,
+            extent,
+            geometryType,
+            fields.Values
+                .Select(field => new SourceField
+                {
+                    Name = field.Name,
+                    Type = field.Type,
+                    Readable = field.Readable
+                })
+                .ToImmutableArray());
+    }
+
+    private async Task<(string Schema, string Table)> ReadRelationAsync(NpgsqlConnection connection,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT n.nspname, c.relname
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.oid = pg_catalog.to_regclass(@relation)
+            """;
+        command.Parameters.AddWithValue("relation", Table);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            throw new DatasetValidationException(0, nameof(Table), "Table was not found.");
+        }
+
+        return (reader.GetString(0), reader.GetString(1));
+    }
+
+    private async Task<Dictionary<string, (string Name, string Type, bool Readable)>> ReadFieldsAsync(
+        NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT a.attname, t.typname, has_column_privilege(c.oid, a.attnum, 'SELECT')
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+                 AND a.attnum > 0 AND NOT a.attisdropped
+            LEFT JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+            WHERE c.oid = pg_catalog.to_regclass(@relation)
+            ORDER BY a.attnum
+            """;
+        command.Parameters.AddWithValue("relation", Table);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var fields = new Dictionary<string, (string Name, string Type, bool Readable)>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var name = reader.GetString(0);
+            fields[name.ToLowerInvariant()] = (name, reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                reader.GetBoolean(2));
+        }
+
+        return fields;
+    }
+
+    private async Task<int?> ReadSridAsync(NpgsqlConnection connection, (string Schema, string Table) relation,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Find_SRID(@schema, @table, @geometry)";
+        command.Parameters.AddWithValue("schema", relation.Schema);
+        command.Parameters.AddWithValue("table", relation.Table);
+        command.Parameters.AddWithValue("geometry", Geometry);
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return result is int value and > 0 ? value : null;
+    }
+
+    private async Task<SourceGeometryType?> ReadGeometryTypeAsync(NpgsqlConnection connection,
+        (string Schema, string Table) relation, CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT type
+            FROM geometry_columns
+            WHERE f_table_schema = @schema AND f_table_name = @table AND f_geometry_column = @geometry
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("schema", relation.Schema);
+        command.Parameters.AddWithValue("table", relation.Table);
+        command.Parameters.AddWithValue("geometry", Geometry);
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return MapGeometryType(result as string);
+    }
+
+    private async Task<Envelope> ReadEstimatedExtentAsync(NpgsqlConnection connection,
+        (string Schema, string Table) relation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT ST_XMin(e), ST_YMin(e), ST_XMax(e), ST_YMax(e)
+                FROM (SELECT ST_EstimatedExtent(@schema, @table, @geometry) AS e) estimated
+                """;
+            command.Parameters.AddWithValue("schema", relation.Schema);
+            command.Parameters.AddWithValue("table", relation.Table);
+            command.Parameters.AddWithValue("geometry", Geometry);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+            {
+                return null;
+            }
+
+            return new Envelope(reader.GetDouble(0), reader.GetDouble(2), reader.GetDouble(1), reader.GetDouble(3));
+        }
+        catch (PostgresException)
+        {
+            // 视图或缺少统计信息时估算范围不可用；不伪造空范围。
+            return null;
+        }
+    }
+
+    private static SourceGeometryType? MapGeometryType(string type)
+    {
+        return type?.ToUpperInvariant() switch
+        {
+            "POINT" => SourceGeometryType.Point,
+            "LINESTRING" => SourceGeometryType.LineString,
+            "POLYGON" => SourceGeometryType.Polygon,
+            "MULTIPOINT" => SourceGeometryType.MultiPoint,
+            "MULTILINESTRING" => SourceGeometryType.MultiLineString,
+            "MULTIPOLYGON" => SourceGeometryType.MultiPolygon,
+            "GEOMETRYCOLLECTION" => SourceGeometryType.GeometryCollection,
+            _ => null
+        };
     }
 
     public override async IAsyncEnumerable<Feature> GetFeaturesAsync(

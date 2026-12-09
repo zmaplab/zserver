@@ -1,0 +1,179 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
+using Xunit;
+using ZMap.Model;
+using ZMap.Source;
+using ZMap.Source.CloudOptimizedGeoTIFF;
+using ZMap.Source.ShapeFile;
+using ZServer.Secrets;
+using ZServer.Store;
+
+namespace ZServer.Tests;
+
+/// <summary>
+/// 验证 V2 Provider 的元数据发现、读取、取消、并发隔离与文件策略。
+/// </summary>
+public class SourceReaderTests
+{
+    /// <summary>从微型 COG 发现元数据并按矩阵行列读取瓦片。</summary>
+    [Fact]
+    public async Task ReadsCogMetadataAndTile()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, "fixtures");
+        var file = Path.Combine(root, "tiny-cog.tif");
+        using var provider = new CogSourceProvider();
+        var store = new SourceCatalogStore([provider], new EnvironmentSecretResolver());
+        using var catalog = await store.BuildAsync([FileConfig("tiny", file, "cog", root)]);
+
+        var info = catalog.SourceInfos["tiny"];
+        Assert.Equal(3857, info.Srid);
+        Assert.NotNull(info.Extent);
+        Assert.Equal("cog", info.Format);
+        Assert.True(info.Bands > 0);
+
+        var source = catalog.Sources["tiny"];
+        var reader = await catalog.GetProvider(source)
+            .OpenAsync(source, info, catalog.CreateOpenContext("tiny"), CancellationToken.None);
+        var tileReader = Assert.IsAssignableFrom<ITileReader>(reader);
+        var image = await tileReader.ReadAsync(new TileReadRequest("0", "0", 0, 0, "png"), CancellationToken.None);
+        Assert.NotNull(image);
+        Assert.False(image.IsEmpty);
+
+        await reader.DisposeAsync();
+        await reader.DisposeAsync();
+    }
+
+    /// <summary>从 ShapeFile 发现字段、几何类型与范围，并允许并发读取。</summary>
+    [Fact]
+    public async Task ReadsShapeFileMetadataAndConcurrentFeatures()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, "shapes");
+        var file = Path.Combine(root, "osmbuildings.shp");
+        using var provider = new ShapeFileSourceProvider();
+        var store = new SourceCatalogStore([provider], new EnvironmentSecretResolver());
+        using var catalog = await store.BuildAsync([FileConfig("osm", file, "shapefile", root)]);
+
+        var info = catalog.SourceInfos["osm"];
+        Assert.True(info.Srid > 0);
+        Assert.NotNull(info.Extent);
+        Assert.NotEmpty(info.Fields);
+        Assert.NotNull(info.GeometryType);
+        Assert.Equal("shapefile", info.Format);
+
+        var source = catalog.Sources["osm"];
+        var extent = info.Extent.Value;
+        await using var first = Assert.IsAssignableFrom<IVectorReader>(
+            await catalog.GetProvider(source)
+                .OpenAsync(source, info, catalog.CreateOpenContext("osm"), CancellationToken.None));
+        await using var second = Assert.IsAssignableFrom<IVectorReader>(
+            await catalog.GetProvider(source)
+                .OpenAsync(source, info, catalog.CreateOpenContext("osm"), CancellationToken.None));
+
+        var counts = await Task.WhenAll(CountAsync(first, extent), CountAsync(second, extent));
+        Assert.True(counts[0] > 0);
+        Assert.Equal(counts[0], counts[1]);
+    }
+
+    /// <summary>ShapeFile Reader 拒绝未校验的请求过滤。</summary>
+    [Fact]
+    public async Task ShapeFileReaderRejectsRequestFilter()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, "shapes");
+        var file = Path.Combine(root, "osmbuildings.shp");
+        using var provider = new ShapeFileSourceProvider();
+        var store = new SourceCatalogStore([provider], new EnvironmentSecretResolver());
+        using var catalog = await store.BuildAsync([FileConfig("osm", file, "shapefile", root)]);
+        var source = catalog.Sources["osm"];
+        var info = catalog.SourceInfos["osm"];
+        await using var reader = Assert.IsAssignableFrom<IVectorReader>(
+            await catalog.GetProvider(source)
+                .OpenAsync(source, info, catalog.CreateOpenContext("osm"), CancellationToken.None));
+
+        await Assert.ThrowsAsync<NotSupportedException>(async () =>
+        {
+            await foreach (var _ in reader.QueryAsync(
+                               new VectorReadRequest(info.Extent.Value, "1=1", [], null, null, null),
+                               CancellationToken.None))
+            {
+            }
+        });
+    }
+
+    /// <summary>已取消的读取请求立即失败。</summary>
+    [Fact]
+    public async Task CanceledQueryThrows()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, "shapes");
+        var file = Path.Combine(root, "osmbuildings.shp");
+        using var provider = new ShapeFileSourceProvider();
+        var store = new SourceCatalogStore([provider], new EnvironmentSecretResolver());
+        using var catalog = await store.BuildAsync([FileConfig("osm", file, "shapefile", root)]);
+        var source = catalog.Sources["osm"];
+        var info = catalog.SourceInfos["osm"];
+        await using var reader = Assert.IsAssignableFrom<IVectorReader>(
+            await catalog.GetProvider(source)
+                .OpenAsync(source, info, catalog.CreateOpenContext("osm"), CancellationToken.None));
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in reader.QueryAsync(
+                               new VectorReadRequest(info.Extent.Value, null, [], null, null, null),
+                               cancellation.Token))
+            {
+            }
+        });
+    }
+
+    /// <summary>文件数据源不能越过 sourceSecurity 允许根目录。</summary>
+    [Fact]
+    public async Task RejectsFileOutsideAllowedRoots()
+    {
+        var shapeRoot = Path.Combine(AppContext.BaseDirectory, "shapes");
+        var file = Path.Combine(shapeRoot, "osmbuildings.shp");
+        using var provider = new ShapeFileSourceProvider();
+        var store = new SourceCatalogStore([provider], new EnvironmentSecretResolver());
+        var exception = await Assert.ThrowsAsync<ModelValidationException>(() => store.BuildAsync([
+            FileConfig("osm", file, "shapefile", Path.Combine(AppContext.BaseDirectory, "fixtures"))
+        ]));
+        Assert.Equal("sources.osm", exception.Path);
+    }
+
+    private static async Task<int> CountAsync(IVectorReader reader, ModelExtent extent)
+    {
+        var count = 0;
+        await foreach (var _ in reader.QueryAsync(
+                           new VectorReadRequest(extent, null, [], null, null, null),
+                           CancellationToken.None))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    private static JObject FileConfig(string id, string file, string format, string root)
+    {
+        return new JObject
+        {
+            ["sourceSecurity"] = new JObject
+            {
+                ["allowedFileRoots"] = new JArray(root)
+            },
+            ["sources"] = new JObject
+            {
+                [id] = new JObject
+                {
+                    ["provider"] = format,
+                    ["file"] = file,
+                    ["format"] = format
+                }
+            }
+        };
+    }
+}

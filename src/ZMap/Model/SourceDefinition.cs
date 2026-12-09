@@ -140,4 +140,12 @@ public sealed record RemoteSourceDefinition : SourceDefinition
     /// 显式源 SRID；WMS 必填，其余协议可为空；非 null 时必须大于零。
     /// </summary>
     public int? SourceSrid { get; init; }
+
+    /// <summary>
+    /// 旧版 WMTS 瓦片 URL 模板；仅用于迁移期兼容，新配置应使用端点档案。
+    /// </summary>
+    /// <remarks>
+    /// 模板中的 <c>{z}</c>/<c>{x}</c>/<c>{y}</c> 由 Provider 解释；该字段会被端点档案逐步替代。
+    /// </remarks>
+    public string Url { get; init; }
 }
