@@ -1,0 +1,3 @@
+{"file":"V2/模型设计.md","reason":"V2 首版领域模型权威契约：连接、Source、Layer/Group、Render 与迁移"}
+{"file":"V2/样式模型详细设计.md","reason":"StyleSheet/StyleRule/Symbolizer 语义与 SLD 迁移契约"}
+{"file":".trellis/tasks/12-09-v2-model-refactor/research/model-gap-inventory.md","reason":"当前实现与 V2 目标模型差距清单及实施注意"}

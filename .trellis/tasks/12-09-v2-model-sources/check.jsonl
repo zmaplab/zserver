@@ -1,0 +1,3 @@
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Npgsql 连接、池与查询安全约束"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"凭据脱敏、取消/释放与测试要求"}
+{"file":".trellis/spec/backend/logging-guidelines.md","reason":"禁止记录密码/连接串"}

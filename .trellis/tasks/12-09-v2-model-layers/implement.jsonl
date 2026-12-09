@@ -1,0 +1,3 @@
+{"file":"V2/模型设计.md","reason":"Layer/LayerGroup/DataBinding 字段语义与选择规则"}
+{"file":".trellis/tasks/12-09-v2-model-layers/design.md","reason":"运行时图、快照租约、选择与 DataBinding 执行边界"}
+{"file":"V2/样式模型详细设计.md","reason":"图层发布样式与组样式回退契约"}

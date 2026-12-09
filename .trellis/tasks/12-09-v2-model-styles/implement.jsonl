@@ -1,0 +1,3 @@
+{"file":"V2/样式模型详细设计.md","reason":"StyleSheet/StyleRule/Symbolizer 规则语义与迁移契约"}
+{"file":".trellis/tasks/12-09-v2-model-styles/design.md","reason":"类型映射、规则匹配算法与渲染改造边界"}
+{"file":"V2/模型设计.md","reason":"样式与图层、渲染的契约边界"}

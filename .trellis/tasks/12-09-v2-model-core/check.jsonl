@@ -1,0 +1,2 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"文档注释、测试覆盖与构建验证要求"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"配置错误路径、错误码与脱敏要求"}

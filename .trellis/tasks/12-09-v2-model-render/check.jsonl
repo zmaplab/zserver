@@ -1,0 +1,2 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"像素对照、所有权、取消与并发测试门禁"}
+{"file":".trellis/spec/backend/logging-guidelines.md","reason":"渲染日志不记录过滤原文/凭据"}

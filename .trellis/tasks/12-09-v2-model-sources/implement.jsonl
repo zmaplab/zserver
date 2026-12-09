@@ -1,0 +1,3 @@
+{"file":"V2/模型设计.md","reason":"连接、Source、SourceInfo 与运行时资源边界"}
+{"file":".trellis/tasks/12-09-v2-model-sources/design.md","reason":"Provider/Reader 契约、池复用与旧配置映射"}
+{"file":".trellis/tasks/12-09-v2-model-refactor/research/model-gap-inventory.md","reason":"现有 SourceStore/ISource 缺口与实施注意"}

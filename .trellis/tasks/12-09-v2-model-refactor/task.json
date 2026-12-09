@@ -1,0 +1,33 @@
+{
+  "id": "v2-model-refactor",
+  "name": "v2-model-refactor",
+  "title": "V2 model refactor",
+  "description": "Replace the V2 behavior patch with the actual domain model from V2 design: core model, source readers, style rules/symbolizers, layered snapshot/selection, render service/backend, then protocol switch and legacy type removal",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "Lewis Zou",
+  "assignee": "Lewis Zou",
+  "createdAt": "2026-12-09",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-09-v2-model-core",
+    "12-09-v2-model-sources",
+    "12-09-v2-model-styles",
+    "12-09-v2-model-layers",
+    "12-09-v2-model-render",
+    "12-09-v2-model-integration"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
