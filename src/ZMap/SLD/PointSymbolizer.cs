@@ -14,7 +14,7 @@ public class PointSymbolizer : Symbolizer
 
     public override object Accept(IStyleVisitor visitor, object extraData)
     {
-        var symbolStyle = new SymbolStyle
+        var symbolStyle = new ZMap.Style.MarkerSymbolizer
         {
             MinZoom = 0,
             MaxZoom = Defaults.MaxZoomValue,

@@ -1,69 +1,110 @@
+using System.Collections.Immutable;
+
 namespace ZMap.Style;
 
 /// <summary>
-/// 表示按配置顺序组合的样式规则，并为每次请求独立计算规则命中。
+/// V2 不可变样式表，保存有序规则并按 Scope 计算 Else 规则。
 /// </summary>
 public sealed class StyleSheet
 {
-    private readonly IReadOnlyList<StyleGroup> _rules;
-
-    /// <summary>从既有样式组创建默认样式表，组的过滤、可见性和符号顺序保持不变。</summary>
-    /// <param name="rules">按绘制顺序排列的规则，不能为 null。</param>
-    /// <param name="id">发布标识，临时样式表可为空。</param>
-    /// <param name="name">供展示和诊断使用的名称。</param>
-    /// <param name="description">样式说明。</param>
-    /// <exception cref="ArgumentNullException">规则列表为 null。</exception>
-    public StyleSheet(IReadOnlyList<StyleGroup> rules, string id = null, string name = null, string description = null)
+    /// <summary>创建 V2 样式表。</summary>
+    /// <param name="rules">有序规则；不得为 null。</param>
+    /// <param name="id">样式表标识。</param>
+    /// <param name="name">样式表名称。</param>
+    /// <param name="description">样式表说明。</param>
+    public StyleSheet(IEnumerable<object> rules, string id = null, string name = null, string description = null)
     {
-        _rules = rules ?? throw new ArgumentNullException(nameof(rules));
+        ArgumentNullException.ThrowIfNull(rules);
+        Rules = ConvertRules(rules).ToImmutableArray();
         Id = id;
         Name = name;
         Description = description;
     }
 
-    /// <summary>发布标识；未发布的临时样式表可以为空。</summary>
+    /// <summary>样式表标识。</summary>
     public string Id { get; }
 
-    /// <summary>供诊断和展示使用的名称。</summary>
+    /// <summary>样式表名称。</summary>
     public string Name { get; }
 
-    /// <summary>样式表的说明。</summary>
+    /// <summary>样式表说明。</summary>
     public string Description { get; }
 
-    /// <summary>取得按原有顺序排列的规则。</summary>
-    public IReadOnlyList<StyleGroup> Rules => _rules;
+    /// <summary>有序不可变规则集合。</summary>
+    public ImmutableArray<StyleRule> Rules { get; }
 
-    /// <summary>计算可见的普通规则，以及对应集合中没有普通规则命中时的 Else 规则。</summary>
-    /// <param name="context">当前要素的表达式上下文，不能为 null。</param>
-    /// <param name="zoom">当前缩放级别或比例尺。</param>
-    /// <returns>按配置顺序排列的命中规则，包括不含符号的普通规则。</returns>
-    /// <exception cref="ArgumentNullException">上下文为 null。</exception>
-    /// <exception cref="InvalidOperationException">Else 规则同时配置了过滤条件。</exception>
-    public IReadOnlyList<StyleGroup> MatchRules(ExpressionContext context, Zoom zoom)
+    /// <summary>
+    /// 按顺序返回普通命中规则，并为未命中的 Scope 补充 Else 规则。
+    /// </summary>
+    /// <param name="context">当前表达式上下文；不得为 null。</param>
+    /// <param name="zoom">当前缩放值。</param>
+    /// <returns>按原配置顺序返回的规则。</returns>
+    public ImmutableArray<StyleRule> MatchRules(ExpressionContext context, Zoom zoom)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var matches = new HashSet<StyleGroup>();
-        var matchedScopes = new HashSet<object>();
-        var defaultScope = new object();
+        var matched = new HashSet<StyleRule>();
+        var scopes = new HashSet<object>();
 
-        foreach (var rule in _rules)
+        foreach (var rule in Rules)
         {
-            if (rule.IsElseRule && rule.Filter != null)
-                throw new InvalidOperationException($"Else rule '{rule.Name}' cannot have a filter.");
-            if (!rule.IsElseRule && rule.IsVisible(zoom) && rule.Matches(context))
+            if (rule.ElseRule && rule.Filter != null)
             {
-                matches.Add(rule);
-                matchedScopes.Add(rule.RuleScope ?? defaultScope);
+                throw new InvalidOperationException($"Else rule '{rule.Name}' cannot have a filter.");
+            }
+
+            if (!rule.ElseRule && rule.IsVisible(zoom) && rule.Matches(context))
+            {
+                matched.Add(rule);
+                scopes.Add(rule.LegacyScope ?? (object)(rule.Scope ?? string.Empty));
             }
         }
 
-        var result = new List<StyleGroup>();
-        foreach (var rule in _rules)
+        var result = ImmutableArray.CreateBuilder<StyleRule>();
+        foreach (var rule in Rules)
         {
-            if (matches.Contains(rule) ||
-                (rule.IsElseRule && rule.IsVisible(zoom) && !matchedScopes.Contains(rule.RuleScope ?? defaultScope)))
+            if (matched.Contains(rule) ||
+                (rule.ElseRule && rule.IsVisible(zoom) &&
+                 !scopes.Contains(rule.LegacyScope ?? (object)(rule.Scope ?? string.Empty))))
+            {
                 result.Add(rule);
+            }
         }
-        return result;
+
+        return result.ToImmutable();
+    }
+
+    private static IEnumerable<StyleRule> ConvertRules(IEnumerable<object> rules)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        foreach (var item in rules)
+        {
+            if (item is StyleRule rule)
+            {
+                yield return rule;
+                continue;
+            }
+
+            if (item is not StyleGroup legacy)
+            {
+                throw new ArgumentException("Style sheet rules must not contain null.", nameof(rules));
+            }
+
+            var styles = legacy.Styles ?? [];
+            yield return new StyleRule
+            {
+                Name = legacy.Name,
+                Description = legacy.Description,
+                SldLayerName = legacy.SldLayerName,
+                Filter = legacy.Filter,
+                MinZoom = legacy.MinZoom,
+                MaxZoom = legacy.MaxZoom,
+                ZoomUnit = legacy.ZoomUnit,
+                ElseRule = legacy.IsElseRule,
+                Scope = legacy.RuleScope?.ToString(),
+                LegacyScope = legacy.RuleScope,
+                Styles = styles,
+                Symbolizers = styles.Cast<Symbolizer>().ToImmutableArray()
+            };
+        }
     }
 }

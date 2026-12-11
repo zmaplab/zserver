@@ -30,8 +30,9 @@ public partial class Layer
             zoom: zoom.Units == ZoomUnits.Matrix ? zoom.Value : null,
             scale: zoom.Units == ZoomUnits.Scale ? zoom.Value : null);
         var hasConfiguredStyles = _configuredStyles != null || StyleGroups is { Count: > 0 };
-        var rules = hasConfiguredStyles
-            ? DefaultStyleSheet.MatchRules(expressionContext, zoom) : null;
+        IEnumerable<StyleRule> rules = hasConfiguredStyles
+            ? DefaultStyleSheet.MatchRules(expressionContext, zoom)
+            : [];
         var level = gridArea.Level;
         for (var x = gridArea.MinX; x <= gridArea.MaxX; x++)
         {
@@ -58,7 +59,12 @@ public partial class Layer
                     {
                         foreach (var style in styleGroup.Styles)
                         {
-                            if (!style.IsVisible(zoom) || style is not RasterStyle rasterStyle || !style.Matches(expressionContext))
+                            if (!style.IsVisible(zoom) || style is not RasterStyle)
+                            {
+                                continue;
+                            }
+                            var rasterStyle = (RasterStyle)style;
+                            if (!rasterStyle.Matches(expressionContext))
                             {
                                 continue;
                             }

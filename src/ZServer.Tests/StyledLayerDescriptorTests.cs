@@ -96,8 +96,8 @@ public class StyledLayerDescriptorTests : BaseTests
         Assert.Equal(4, rule1.Symbolizers.Count);
 
         var symbolizer1 = rule1.Symbolizers[0];
-        Assert.IsType<LineSymbolizer>(symbolizer1);
-        var lineSymbolizer1 = (LineSymbolizer)symbolizer1;
+        Assert.IsType<ZMap.SLD.LineSymbolizer>(symbolizer1);
+        var lineSymbolizer1 = (ZMap.SLD.LineSymbolizer)symbolizer1;
         var stroke1 = lineSymbolizer1.Stroke;
         // Assert.Equal("#f8f8f8", stroke1.Color.Text);
         Assert.Equal("2", stroke1.Width.Text[0]);
@@ -107,7 +107,7 @@ public class StyledLayerDescriptorTests : BaseTests
         Assert.Null(stroke1.DashArray);
         Assert.Null(stroke1.DashOffset);
 
-        var lineSymbolizer2 = (LineSymbolizer)rule1.Symbolizers[1];
+        var lineSymbolizer2 = (ZMap.SLD.LineSymbolizer)rule1.Symbolizers[1];
         var stroke2 = lineSymbolizer2.Stroke;
         // Assert.Equal("#dd302d", stroke2.Color.Text);
         Assert.Equal("1", stroke2.Width.Text[0]);
@@ -117,7 +117,7 @@ public class StyledLayerDescriptorTests : BaseTests
         Assert.Equal("4 2", stroke2.DashArray.Text[0]);
         Assert.Null(stroke2.DashOffset);
 
-        // var lineSymbolizer3 = (LineSymbolizer)rule1.Symbolizers[2];
+        // var lineSymbolizer3 = (ZMap.SLD.LineSymbolizer)rule1.Symbolizers[2];
         // var stroke3 = lineSymbolizer3.Stroke;
         // // Assert.Equal("#dd302d", stroke2.Color.Text);
         // Assert.Equal("1", stroke2.Width.Text[0]);
@@ -128,7 +128,7 @@ public class StyledLayerDescriptorTests : BaseTests
         // Assert.Null(stroke2.DashOffset);
 
         var ruleFont1 = rules.First(x => x.Name == "文字1");
-        var textSymbolizer1 = (TextSymbolizer)ruleFont1.Symbolizers[0];
+        var textSymbolizer1 = (ZMap.SLD.TextSymbolizer)ruleFont1.Symbolizers[0];
         Assert.Equal("微软雅黑", textSymbolizer1.Font.GetOrDefault("font-family").Text[0]);
         Assert.Equal("13", textSymbolizer1.Font.GetOrDefault("font-size").Text[0]);
         Assert.Equal("100", textSymbolizer1.Font.GetOrDefault("font-weight").Text[0]);

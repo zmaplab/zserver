@@ -150,7 +150,7 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
         return null;
     }
 
-    public object Visit(Symbolizer symbolizer, object data)
+    public object Visit(SLD.Symbolizer symbolizer, object data)
     {
         symbolizer.Accept(this, data);
         return null;
@@ -161,7 +161,7 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
         return null;
     }
 
-    public object Visit(LineSymbolizer lineSymbolizer, object data)
+    public object Visit(SLD.LineSymbolizer lineSymbolizer, object data)
     {
         lineSymbolizer.Accept(this, data);
         return null;

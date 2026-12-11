@@ -55,7 +55,7 @@ public partial class Layer : IVisibleLimit
     /// <summary>由既有样式组按顺序组成的默认样式表。</summary>
     public StyleSheet DefaultStyleSheet => _requestStyleSheet
         ?? _configuredStyles?.First(x => x.Id == _configuredDefaultStyleId)
-        ?? new StyleSheet(StyleGroups, DefaultStyleSheetId, Name);
+        ?? new StyleSheet(StyleGroups.Cast<object>(), DefaultStyleSheetId, Name);
 
     /// <summary>旧样式组组合后的默认发布标识。</summary>
     public string DefaultStyleSheetId => _configuredDefaultStyleId ?? $"{Name}-default";
@@ -78,7 +78,7 @@ public partial class Layer : IVisibleLimit
             throw new ArgumentException("Published styles require unique IDs and a published default.");
         _configuredStyles = items;
         _configuredDefaultStyleId = defaultId;
-        StyleGroups = items.First(x => x.Id == defaultId).Rules.ToList();
+        StyleGroups = items.First(x => x.Id == defaultId).Rules.Select(x => x.ToLegacy()).ToList();
         _alternativeStyles.Clear();
     }
 
@@ -186,7 +186,7 @@ public partial class Layer : IVisibleLimit
             throw new ArgumentException("The style sheet is not published by this layer.", nameof(styleSheet));
         _requestStyleSheet = styleSheet;
         // 可见性预检与按需配置的瓦片/栅格路径读取 StyleGroups，因此同步到本次请求副本。
-        StyleGroups = styleSheet.Rules.ToList();
+        StyleGroups = styleSheet.Rules.Select(x => x.ToLegacy()).ToList();
     }
 
     public Task LoadAsync()
@@ -348,11 +348,11 @@ public partial class Layer : IVisibleLimit
                 Buffers = Buffers
             };
             foreach (var sheet in _alternativeStyles)
-                layer.PublishStyle(new StyleSheet(sheet.Rules.Select(rule => rule.Clone()).ToList(),
+                layer.PublishStyle(new StyleSheet(sheet.Rules.Select(rule => rule.Clone()),
                     sheet.Id, sheet.Name, sheet.Description));
             if (_configuredStyles != null)
                 layer.ConfigureStyles(_configuredStyles.Select(sheet => new StyleSheet(
-                    sheet.Rules.Select(rule => rule.Clone()).ToList(), sheet.Id, sheet.Name, sheet.Description)),
+                    sheet.Rules.Select(rule => rule.Clone()), sheet.Id, sheet.Name, sheet.Description)),
                     _configuredDefaultStyleId);
             return layer;
         }

@@ -5,15 +5,15 @@ public interface IVisibleLimit
     /// <summary>
     /// 最小显示范围
     /// </summary>
-    double MinZoom { get; set; }
+    double MinZoom { get; }
 
     /// <summary>
     /// 最大显示范围
     /// </summary>
-    double MaxZoom { get; set; }
+    double MaxZoom { get; }
 
     /// <summary>
     /// 显示范围单位: 缩放级别、比例尺
     /// </summary>
-    ZoomUnits ZoomUnit { get; set; }
+    ZoomUnits ZoomUnit { get; }
 }

@@ -292,7 +292,7 @@ public class StyleGroupStore : IStyleGroupStore
 
     private Style GetSymbolStyle(JObject section)
     {
-        return new SymbolStyle
+        return new MarkerSymbolizer
         {
             Size = section.GetExpressionV2<int?>("size"),
             Uri = section.GetExpressionV2<string>("uri")
@@ -301,7 +301,7 @@ public class StyleGroupStore : IStyleGroupStore
 
     private Style GetRasterStyle(JObject section)
     {
-        return new RasterStyle
+        return new RasterSymbolizer
         {
             Opacity = section.GetExpressionV2<float?>("opacity"),
             HueRotate = section.GetExpressionV2<float?>("hueRotate"),
@@ -316,7 +316,7 @@ public class StyleGroupStore : IStyleGroupStore
     {
         var opacityFunc = section.GetExpressionV2<float?>("opacity");
         var widthFunc = section.GetExpressionV2<int?>("width");
-        var style = new LineStyle
+        var style = new LineSymbolizer
         {
             Opacity = opacityFunc,
             Width = widthFunc,
@@ -338,7 +338,7 @@ public class StyleGroupStore : IStyleGroupStore
 
     private Style GetSpriteFillStyle(JObject section)
     {
-        return new SpriteFillStyle
+        return new SpriteFillSymbolizer
         {
             Opacity = section.GetExpressionV2<float?>("opacity"),
             Color = section.GetExpressionV2<string>("color"),
@@ -351,7 +351,7 @@ public class StyleGroupStore : IStyleGroupStore
 
     private Style GetSpriteLineStyle(JObject section)
     {
-        return new SpriteLineStyle
+        return new SpriteLineSymbolizer
         {
             Opacity = section.GetExpressionV2<float?>("opacity"),
             Width = section.GetExpressionV2<int?>("width"),
@@ -378,7 +378,7 @@ public class StyleGroupStore : IStyleGroupStore
             : section.GetExpressionV2<string>("label");
 
         var transform = section.GetExpressionV2<TextTransform>("transform");
-        return new TextStyle
+        return new TextSymbolizer
         {
             Label = label,
             Align = section.GetExpressionV2<string>("align"),
@@ -411,7 +411,7 @@ public class StyleGroupStore : IStyleGroupStore
 
         if (!string.IsNullOrWhiteSpace(pattern))
         {
-            fillStyle = new SpriteFillStyle
+            fillStyle = new SpriteFillSymbolizer
             {
                 Pattern = patternExpression,
                 Uri = section.GetExpressionV2<string>("uri")
@@ -419,14 +419,14 @@ public class StyleGroupStore : IStyleGroupStore
         }
         else if (!string.IsNullOrWhiteSpace(resource))
         {
-            fillStyle = new ResourceFillStyle
+            fillStyle = new ResourceFillSymbolizer
             {
                 Uri = resourceExpression
             };
         }
         else
         {
-            fillStyle = new FillStyle();
+            fillStyle = new FillSymbolizer();
         }
 
         var o = section.GetExpressionV2<float?>("opacity");

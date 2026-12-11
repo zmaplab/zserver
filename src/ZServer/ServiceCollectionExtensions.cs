@@ -70,6 +70,7 @@ public static class ServiceCollectionExtensions
         serviceCollection.TryAddScoped<ISourceStore, SourceStore>();
         serviceCollection.TryAddScoped<IGridSetStore, GridSetStore>();
         serviceCollection.TryAddScoped<IStyleGroupStore, StyleGroupStore>();
+        serviceCollection.TryAddScoped<IStyleRuleStore, StyleRuleStore>();
         serviceCollection.TryAddScoped<ILayerGroupStore, LayerGroupStore>();
         serviceCollection.TryAddScoped<ISldStore, SldStore>();
         serviceCollection.TryAddSingleton<ConfigurationSnapshots>();

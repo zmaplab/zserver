@@ -47,7 +47,7 @@ public class TextSymbolizer : Symbolizer
 
     public override object Accept(IStyleVisitor visitor, object extraData)
     {
-        var textStyle = new TextStyle
+        var textStyle = new ZMap.Style.TextSymbolizer
         {
             MinZoom = 0,
             MaxZoom = Defaults.MaxZoomValue,

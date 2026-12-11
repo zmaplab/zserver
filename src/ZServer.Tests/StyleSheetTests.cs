@@ -22,6 +22,49 @@ namespace ZServer.Tests;
 [Collection("Style configuration isolation")]
 public class StyleSheetTests
 {
+    /// <summary>V2 规则使用不可变符号数组，并按 Scope 计算 Else 规则。</summary>
+    [Fact]
+    public void V2RulesMatchByScopeAndKeepSymbolizers()
+    {
+        var ordinary = new StyleRule
+        {
+            Id = "ordinary",
+            Scope = "roads",
+            ZoomUnit = ZoomUnits.Matrix,
+            Symbolizers = [new FillSymbolizer()]
+        };
+        var otherwise = new StyleRule
+        {
+            Id = "else",
+            Scope = "buildings",
+            ElseRule = true,
+            ZoomUnit = ZoomUnits.Matrix
+        };
+        var sheet = new StyleSheet([ordinary, otherwise]);
+
+        var result = sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix));
+
+        Assert.Equal(["ordinary", "else"], result.Select(rule => rule.Id));
+        Assert.Single(ordinary.Symbolizers);
+        Assert.IsType<FillSymbolizer>(ordinary.Symbolizers[0]);
+    }
+
+    /// <summary>V2 Else 规则携带过滤条件时在匹配阶段拒绝。</summary>
+    [Fact]
+    public void V2ElseRuleWithFilterIsRejected()
+    {
+        var sheet = new StyleSheet([
+            new StyleRule
+            {
+                ElseRule = true,
+                Filter = StyleValueFactory.Constant<bool?>(true)
+            }
+        ]);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)));
+    }
+
     /// <summary>多个普通规则按原序命中，空符号规则同样阻止 Else。</summary>
     [Fact]
     public void OrdinaryRulesMatchInOrderAndSuppressElse()
@@ -30,7 +73,8 @@ public class StyleSheetTests
         var otherwise = new StyleGroup { IsElseRule = true, ZoomUnit = ZoomUnits.Matrix };
         var second = new StyleGroup { Filter = StyleValueFactory.Constant<bool?>(true), ZoomUnit = ZoomUnits.Matrix };
         var sheet = new StyleSheet([first, otherwise, second]);
-        Assert.Equal(new[] { first, second }, sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)));
+        Assert.Equal(new[] { first.Name, second.Name },
+            sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)).Select(rule => rule.Name).ToArray());
     }
 
     /// <summary>不可见或未命中的普通规则不阻止同集合的 Else。</summary>
@@ -43,7 +87,8 @@ public class StyleSheetTests
         var unrelated = new StyleGroup { RuleScope = otherScope, ZoomUnit = ZoomUnits.Matrix };
         var otherwise = new StyleGroup { RuleScope = scope, IsElseRule = true, ZoomUnit = ZoomUnits.Matrix };
         var sheet = new StyleSheet([invisible, unrelated, otherwise]);
-        Assert.Equal(new[] { unrelated, otherwise }, sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)));
+        Assert.Equal(new[] { unrelated.Name, otherwise.Name },
+            sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)).Select(rule => rule.Name).ToArray());
         Assert.Same(scope, otherwise.Clone().RuleScope);
     }
 
@@ -103,7 +148,7 @@ public class StyleSheetTests
             await store.RefreshAsync([]);
             var original = await store.FindAsync("valid");
             Assert.NotNull(original);
-            var line = Assert.IsType<LineStyle>(Assert.Single(Assert.Single(original).Styles));
+            var line = Assert.IsType<ZMap.Style.LineSymbolizer>(Assert.Single(Assert.Single(original).Styles));
             Assert.Equal(new[] { 1f, 2f }, line.DashArray.Evaluate(new ExpressionContext()));
 
             foreach (var (symbol, exceptionType) in new[]
@@ -145,7 +190,7 @@ public class StyleSheetTests
         await store.RefreshAsync([JObject.Parse(
             "{'styleGroups': {'empty-texture-test': {'styles': [{'type': 'fill', 'pattern': '', 'resource': ''}]}}}")]);
         var group = await store.FindAsync("empty-texture-test");
-        Assert.IsType<FillStyle>(Assert.Single(group.Styles));
+        Assert.IsType<FillSymbolizer>(Assert.Single(group.Styles));
     }
 
     /// <summary>无界规则不受单位影响，单边范围只比较已配置的边界。</summary>
@@ -186,8 +231,8 @@ public class StyleSheetTests
             Symbolizers = [new ZMap.SLD.PolygonSymbolizer { Fill = new(), Stroke = new() }]
         }, null);
         Assert.Collection(Assert.Single(visitor.StyleGroups).Styles,
-            style => Assert.IsType<FillStyle>(style),
-            style => Assert.IsType<LineStyle>(style));
+             style => Assert.IsType<ZMap.Style.FillSymbolizer>(style),
+             style => Assert.IsType<ZMap.Style.LineSymbolizer>(style));
     }
 
     /// <summary>SLD 缺省填充和轮廓使用类型安全默认值，并能实际栅格化。</summary>
@@ -205,8 +250,8 @@ public class StyleSheetTests
             var store = new SldStore(directory);
             await store.RefreshAsync([]);
             var rule = Assert.Single(await store.FindAsync("defaults"));
-            var fill = Assert.IsType<FillStyle>(rule.Styles[0]);
-            var line = Assert.IsType<LineStyle>(rule.Styles[1]);
+            var fill = Assert.IsType<ZMap.Style.FillSymbolizer>(rule.Styles[0]);
+            var line = Assert.IsType<ZMap.Style.LineSymbolizer>(rule.Styles[1]);
             var context = new ExpressionContext();
             Assert.Equal("fallback", fill.Color.Evaluate(context, "fallback"));
             Assert.Equal("fallback", line.LineCap.Evaluate(context, "fallback"));

@@ -50,7 +50,7 @@ public class StyleGroupStoreTests : BaseTests
         Assert.NotNull(styleGroup.Styles);
 
         Assert.Equal(3, styleGroup.Styles.Count);
-        Assert.IsType<FillStyle>(styleGroup.Styles[0]);
+        Assert.IsType<FillSymbolizer>(styleGroup.Styles[0]);
         Assert.True(styleGroup.Styles[1] is LineStyle);
         Assert.True(styleGroup.Styles[2] is TextStyle);
         var fillStyle = (FillStyle)styleGroup.Styles[0];

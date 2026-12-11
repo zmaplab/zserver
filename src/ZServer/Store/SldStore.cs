@@ -99,9 +99,9 @@ public class SldStore : ISldStore
                     ValidateParameters(polygon.Fill?.Parameters, false);
                     ValidateParameters(polygon.Stroke?.Parameters, true);
                 }
-                else if (symbol is LineSymbolizer line)
+                else if (symbol is ZMap.SLD.LineSymbolizer line)
                     ValidateParameters(line.Stroke?.Parameters, true);
-                else if (symbol is TextSymbolizer text)
+                else if (symbol is ZMap.SLD.TextSymbolizer text)
                     ValidateTextSize(text.Font);
             }
         }

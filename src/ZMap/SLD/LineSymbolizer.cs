@@ -23,7 +23,7 @@ public class LineSymbolizer : Symbolizer
         if (OnlineResource != null || PerpendicularOffset != null || Stroke?.GraphicFill != null ||
             Stroke?.GraphicStroke != null)
             throw new NotSupportedException("SLD line resources, offset and graphics are not supported.");
-        var lineStyle = new LineStyle { MaxZoom = Defaults.MaxZoomValue };
+        var lineStyle = new ZMap.Style.LineSymbolizer { MaxZoom = Defaults.MaxZoomValue };
         visitor.Push(lineStyle);
         if (Stroke != null)
             visitor.Visit(Stroke, extraData);
