@@ -36,7 +36,8 @@ public sealed class RuntimeSnapshotBuilder
                 ? null
                 : model.ResourceGroups[definition.ResourceGroupId];
             layers.Add(definition.Id, new RuntimeLayer(definition, resourceGroup, definition.DataBinding,
-                available, defaultStyle, sourceInfo, provider));
+                available, defaultStyle, model.Sources.Sources[definition.DataBinding.SourceId],
+                model.Sources.CreateOpenContext(definition.DataBinding.SourceId), sourceInfo, provider));
         }
 
         var groups = ImmutableDictionary.CreateBuilder<string, RuntimeLayerGroup>(StringComparer.Ordinal);

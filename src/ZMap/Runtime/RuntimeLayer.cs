@@ -17,6 +17,8 @@ public sealed class RuntimeLayer
         LayerDataBinding dataBinding,
         ImmutableArray<StyleSheet> availableStyles,
         StyleSheet defaultStyleSheet,
+        SourceDefinition sourceDefinition,
+        SourceOpenContext sourceOpenContext,
         SourceInfo sourceInfo,
         ISourceProvider sourceProvider)
     {
@@ -30,6 +32,8 @@ public sealed class RuntimeLayer
         DataBinding = dataBinding;
         AvailableStyles = availableStyles;
         DefaultStyleSheet = defaultStyleSheet;
+        SourceDefinition = sourceDefinition ?? throw new ArgumentNullException(nameof(sourceDefinition));
+        SourceOpenContext = sourceOpenContext ?? throw new ArgumentNullException(nameof(sourceOpenContext));
         SourceInfo = sourceInfo;
         SourceProvider = sourceProvider;
         Envelope = definition.Envelope ?? sourceInfo.Extent;
@@ -55,6 +59,12 @@ public sealed class RuntimeLayer
 
     /// <summary>默认样式表。</summary>
     public StyleSheet DefaultStyleSheet { get; }
+
+    /// <summary>不可变数据源定义。</summary>
+    public SourceDefinition SourceDefinition { get; }
+
+    /// <summary>打开 Reader 时使用的共享上下文。</summary>
+    public SourceOpenContext SourceOpenContext { get; }
 
     /// <summary>图层范围。</summary>
     public ModelExtent? Envelope { get; }

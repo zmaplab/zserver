@@ -28,6 +28,8 @@ public class RuntimeSnapshotTests
                 model.Layers["roads"].DataBinding,
                 [model.StyleSheets["roads"]],
                 model.StyleSheets["roads"],
+                model.Sources.Sources["roads"],
+                model.Sources.CreateOpenContext("roads"),
                 model.Sources.SourceInfos["roads"],
                 model.Sources.GetProvider("roads"));
             return Task.FromResult<RuntimeSnapshot>(new RuntimeSnapshot(version, model,
