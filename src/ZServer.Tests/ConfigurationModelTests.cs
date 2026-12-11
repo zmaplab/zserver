@@ -85,6 +85,40 @@ public class ConfigurationModelTests
         Assert.Equal("layers.b.name", exception.Path);
     }
 
+    /// <summary>旧 sourceTable/sourceSRID 被转为图层独立数据源标识。</summary>
+    [Fact]
+    public async Task ConvertsLegacyDatasetOverride()
+    {
+        var store = new ConfigurationModelStore(
+            [new FakeVectorProvider()],
+            new FixedSecretResolver());
+        var model = await store.BuildAsync([JObject.Parse("""
+            {
+              "sources": {
+                "roads": {
+                  "provider": "postgis",
+                  "connectionString": "Host=test;Database=map"
+                }
+              },
+              "styleGroups": { "roads-style": { "styles": [] } },
+              "layers": {
+                "roads": {
+                  "source": "roads",
+                  "sourceTable": "roads_2026",
+                  "sourceSRID": 3857,
+                  "styleGroups": ["roads-style"]
+                }
+              }
+            }
+            """)]);
+
+        Assert.Equal("roads__source", model.Layers["roads"].DataBinding.SourceId);
+        var source = Assert.IsType<DatabaseSourceDefinition>(
+            model.Sources.Sources["roads__source"]);
+        Assert.Equal("roads_2026", source.TableOrView);
+        Assert.Equal(3857, source.SourceSrid);
+    }
+
     private sealed class FixedSecretResolver : ISecretResolver
     {
         public Task<string> ResolveAsync(string secretRef, CancellationToken cancellationToken = default)
@@ -101,9 +135,12 @@ public class ConfigurationModelTests
         public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
             CancellationToken cancellationToken)
         {
+            var srid = definition is DatabaseSourceDefinition database
+                ? database.SourceSrid ?? 4326
+                : 4326;
             return Task.FromResult(new SourceInfo
             {
-                Srid = 4326,
+                Srid = srid,
                 Extent = new ModelExtent(0, 0, 10, 10),
                 Format = "postgis"
             });

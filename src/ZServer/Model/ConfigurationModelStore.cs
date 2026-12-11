@@ -41,7 +41,7 @@ public sealed class ConfigurationModelStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(configurations);
-        var documents = configurations.Where(x => x != null).ToList();
+        var documents = NormalizeLegacyLayerSources(configurations.Where(x => x != null).ToList());
         var resources = ParseResourceGroups(documents);
         if (!resources.ContainsKey("default"))
         {
@@ -59,6 +59,89 @@ public sealed class ConfigurationModelStore
         var groups = ParseGroups(documents, resources, layers);
         ValidateReferences(resources, sheets, layers, groups);
         return new ConfigurationModel(resources, sources, sheets, layers, groups);
+    }
+
+    private static List<JObject> NormalizeLegacyLayerSources(List<JObject> input)
+    {
+        var documents = input.Select(x => (JObject)x.DeepClone()).ToList();
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var document in documents)
+        {
+            if (document["layers"] is not JObject layers ||
+                document["sources"] is not JObject sources)
+            {
+                continue;
+            }
+
+            foreach (var layer in layers.Properties())
+            {
+                if (layer.Value is not JObject definition)
+                {
+                    continue;
+                }
+
+                var sourceId = definition.Value<string>("source");
+                if (string.IsNullOrWhiteSpace(sourceId))
+                {
+                    continue;
+                }
+
+                var sourceTable = definition.Value<string>("sourceTable");
+                var sourceSrid = definition["sourceSRID"]?.Value<int?>();
+                var sourceGeometry = definition.Value<string>("sourceGeometry");
+                if (string.IsNullOrWhiteSpace(sourceTable) && !sourceSrid.HasValue &&
+                    string.IsNullOrWhiteSpace(sourceGeometry))
+                {
+                    referenced.Add(sourceId);
+                    continue;
+                }
+
+                if (sources[sourceId] is not JObject sourceDefinition)
+                {
+                    continue;
+                }
+
+                var overrideId = $"{layer.Name}__source";
+                var overrideDefinition = (JObject)sourceDefinition.DeepClone();
+                if (!string.IsNullOrWhiteSpace(sourceTable))
+                {
+                    overrideDefinition["tableOrView"] = sourceTable;
+                }
+
+                if (sourceSrid.HasValue)
+                {
+                    overrideDefinition["sourceSrid"] = sourceSrid.Value;
+                }
+
+                if (!string.IsNullOrWhiteSpace(sourceGeometry))
+                {
+                    overrideDefinition["geometryColumn"] = sourceGeometry;
+                }
+
+                sources[overrideId] = overrideDefinition;
+                definition["source"] = overrideId;
+                referenced.Add(overrideId);
+            }
+        }
+
+        foreach (var document in documents)
+        {
+            if (document["sources"] is not JObject sources)
+            {
+                continue;
+            }
+
+            foreach (var source in sources.Properties().ToList())
+            {
+                if (!referenced.Contains(source.Name))
+                {
+                    source.Remove();
+                }
+            }
+        }
+
+        return documents;
     }
 
     private static ImmutableDictionary<string, ResourceGroupDefinition> ParseResourceGroups(
