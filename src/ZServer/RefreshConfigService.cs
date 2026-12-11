@@ -13,6 +13,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using ZServer.Store;
 using ZMap.Source;
+using ZMap.Model;
 
 namespace ZServer;
 
@@ -93,7 +94,24 @@ public class RefreshConfigService(IServiceProvider serviceProvider) : Background
             var hash = Convert.ToHexString(digest.GetHashAndReset());
             if (hash == _lastPublishedHash)
                 return;
-            await snapshots.PublishAsync(configurations, sldFiles, cancellationToken);
+            var runtimeSnapshots = serviceProvider.GetService<Runtime.RuntimeSnapshots>();
+            if (runtimeSnapshots != null)
+            {
+                try
+                {
+                    await runtimeSnapshots.PublishAsync(configurations, cancellationToken);
+                }
+                catch (Exception exception) when (exception is ModelValidationException or InvalidOperationException)
+                {
+                    logger.LogWarning(exception,
+                        "V2 runtime snapshot rejected; retaining the legacy configuration path during migration");
+                    await snapshots.PublishAsync(configurations, sldFiles, cancellationToken);
+                }
+            }
+            else
+            {
+                await snapshots.PublishAsync(configurations, sldFiles, cancellationToken);
+            }
             _lastPublishedHash = hash;
             logger.LogDebug("配置快照发布完成");
         }

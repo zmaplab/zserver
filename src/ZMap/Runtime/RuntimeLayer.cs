@@ -40,6 +40,9 @@ public sealed class RuntimeLayer
         VisibleLimit = definition.VisibleLimit;
         Services = definition.Services;
         Enabled = definition.Enabled;
+        RequestName = string.IsNullOrWhiteSpace(resourceGroup?.Name)
+            ? Name
+            : resourceGroup.Name + ":" + Name;
     }
 
     /// <summary>图层标识。</summary>
@@ -77,6 +80,9 @@ public sealed class RuntimeLayer
 
     /// <summary>是否启用。</summary>
     public bool Enabled { get; }
+
+    /// <summary>协议请求名称。</summary>
+    public string RequestName { get; }
 
     /// <summary>源发现元数据。</summary>
     public SourceInfo SourceInfo { get; }

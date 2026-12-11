@@ -112,6 +112,18 @@ public sealed class RuntimeSnapshots : IDisposable
         }
     }
 
+    /// <summary>判断当前是否已有可用运行时快照。</summary>
+    public bool IsReady
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _current != null && Volatile.Read(ref _disposed) == 0;
+            }
+        }
+    }
+
     /// <summary>构建并原子发布候选快照。</summary>
     /// <param name="configurations">配置文档。</param>
     /// <param name="cancellationToken">发布取消信号。</param>

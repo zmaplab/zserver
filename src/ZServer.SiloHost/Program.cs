@@ -15,10 +15,18 @@ using ZMap;
 using ZMap.DynamicCompiler;
 using ZMap.Infrastructure;
 using ZMap.Permission;
+using ZMap.Source;
+using ZMap.Source.CloudOptimizedGeoTIFF;
+using ZMap.Source.Postgre;
+using ZMap.Source.ShapeFile;
+using ZMap.Source.Providers;
 using ZMap.Renderer.SkiaSharp.Utilities;
 using ZServer.Grains.Permission;
 using ZServer.Permission;
 using ZServer.Silo;
+using ZServer.Model;
+using ZServer.Runtime;
+using ZServer.Secrets;
 using Log = Serilog.Log;
 
 [assembly: InternalsVisibleTo("ZServer.Tests")]
@@ -100,6 +108,20 @@ public static class Program
             .ConfigureServices((context, services) =>
             {
                 services.AddZServer(context.Configuration).AddSkiaSharpRenderer();
+                services.AddSingleton<ISecretResolver, EnvironmentSecretResolver>();
+                services.AddSingleton<ISourceProvider, PostgreSourceProvider>();
+                services.AddSingleton<ISourceProvider, ShapeFileSourceProvider>();
+                services.AddSingleton<ISourceProvider, CogSourceProvider>();
+                services.AddSingleton<ISourceProvider, WmtsSourceProvider>();
+                services.AddSingleton<RuntimeSnapshots>(provider =>
+                    new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+                    {
+                        var modelStore = new ConfigurationModelStore(
+                            provider.GetServices<ISourceProvider>(),
+                            provider.GetRequiredService<ISecretResolver>());
+                        var model = await modelStore.BuildAsync(configurations, cancellationToken);
+                        return new RuntimeSnapshotBuilder().Build(model, version);
+                    }));
                 services.Configure<PermissionOptions>(context.Configuration);
                 services.AddSingleton<ICallerIdentityAccessor, OrleansCallerIdentityAccessor>();
                 services.AddSingleton<IPermissionService, PermissionService>();

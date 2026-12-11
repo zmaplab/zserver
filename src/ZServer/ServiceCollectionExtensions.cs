@@ -9,8 +9,11 @@ using Microsoft.Extensions.Logging;
 using ZMap;
 using ZMap.Ogc.Wms;
 using ZMap.Ogc.Wmts;
+using ZMap.Rendering;
 using ZMap.Renderer.SkiaSharp;
 using ZMap.Store;
+using ZServer.Rendering;
+using ZServer.Runtime;
 using ZServer.Store;
 
 [assembly: InternalsVisibleTo("ZServer.Tests")]
@@ -80,6 +83,10 @@ public static class ServiceCollectionExtensions
         serviceCollection.TryAddScoped<ILayerQueryService, LayerQueryService>();
         serviceCollection.TryAddScoped<WmsService>();
         serviceCollection.TryAddScoped<WmtsService>();
+        serviceCollection.TryAddScoped<IImageRenderBackend>(provider =>
+            new SkiaImageRenderBackend(provider.GetRequiredService<IGraphicsServiceProvider>()));
+        serviceCollection.TryAddScoped<RenderService>();
+        serviceCollection.TryAddScoped<RuntimeWmsRenderService>();
         serviceCollection.AddMemoryCache();
         serviceCollection.AddHttpClient("ZServer.RemoteWmts")
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });

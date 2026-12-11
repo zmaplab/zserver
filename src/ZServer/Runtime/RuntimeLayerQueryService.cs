@@ -61,6 +61,15 @@ public sealed class RuntimeLayerQueryService
                 continue;
             }
 
+            layer = _snapshot.Layers.Values.FirstOrDefault(x =>
+                string.Equals(x.RequestName, target, StringComparison.OrdinalIgnoreCase));
+            if (layer != null)
+            {
+                expanded++;
+                await AddLayerAsync(layer, targetIndex++, service, styleId, filter, seen, selections, true);
+                continue;
+            }
+
             var group = _snapshot.Groups.Values.FirstOrDefault(x =>
                 string.Equals(x.RequestName, target, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase));

@@ -43,6 +43,14 @@ public sealed class ConfigurationModelStore
         ArgumentNullException.ThrowIfNull(configurations);
         var documents = configurations.Where(x => x != null).ToList();
         var resources = ParseResourceGroups(documents);
+        if (!resources.ContainsKey("default"))
+        {
+            resources = resources.Add("default", new ResourceGroupDefinition
+            {
+                Id = "default",
+                Name = "default"
+            });
+        }
         var sources = await _sourceStore.BuildAsync(documents, cancellationToken);
         await _styleStore.RefreshAsync(documents);
         var rules = await _styleStore.GetAllAsync();
@@ -201,7 +209,7 @@ public sealed class ConfigurationModelStore
                         "source does not exist.");
                 }
 
-                var resourceGroupId = section.Value<string>("resourceGroup");
+                var resourceGroupId = section.Value<string>("resourceGroup") ?? "default";
                 var services = ParseServices(section["services"], $"layers.{property.Name}.services");
                 var styleIds = ParseStyleIds(section, property.Name, sheets);
                 var binding = ParseBinding(section, sourceId, property.Name);
