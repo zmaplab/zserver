@@ -8,18 +8,18 @@
 
 ## Steps
 
-1. [ ] 注册新运行时：`RuntimeSnapshots`、`RenderService`、`IImageRenderBackend`、`RuntimeLayerQueryService`；`RefreshConfigService` 改为新发布路径。
-2. [ ] 切换 WMS：`WmsService` 构造 `RenderRequest` 并调用 `RenderService`；能力文档/GetMap/GetFeatureInfo 使用新选择。
-3. [ ] 切换 WMTS/XYZ：`WmtsService` 与 tile 缓存使用快照版本；授权先于缓存；失败不缓存；取消释放。
-4. [ ] 更新 `WMSGrain`/`WMTSGrain`/控制器与 DI；删除旧 `WmsService` 的 `IGraphicsServiceProvider`/旧 query 注入。
+1. [x] 注册新运行时：`RuntimeSnapshots`、`RenderService`、`IImageRenderBackend`、Runtime WMS 过渡服务；`RefreshConfigService` 优先尝试新发布并在旧配置不等价时回退。
+2. [x] 建立 WMS 显式切换：`UseRuntimeWms=false` 默认关闭；API 本地路径和 WMS Grain 的 GetMap 仅在开关开启且快照就绪时使用 RuntimeSnapshot/RenderService，未就绪时回退旧路径。GetCapabilities/GetFeatureInfo 保持旧路径。
+3. [ ] 切换 WMTS/XYZ：尚未切换，保留现有缓存和协议路径。
+4. [ ] 更新 Grain/控制器与 DI；新服务已注册，旧 Grain 默认仍走旧路径以保持旧配置回退。
 5. [ ] 删除旧渲染入口：`Map`、`Map.GetImageAsync`、旧 `Layer.RenderAsync` 调用与相关测试辅助。
 6. [ ] 删除旧 Store 与旧快照装配：`LayerStore`、`SourceStore`、`StyleGroupStore`、`IStyleGroupStore`、`ConfigurationSnapshots` 旧图；保留刷新服务。
 7. [ ] 引擎类改为 Provider 内部实现；删除 `ISource` 家族、`SpatialDatabaseSource`；更新所有调用方。
 8. [ ] 删除 `StyleGroup`/`Style` 家族、临时 `Legacy*Adapter` 与 `RuntimeLayerRenderer`。
-9. [ ] `IGraphicsService` 公共契约降为 Skia 内部；`IGraphicsServiceProvider` 由后端取代。
+9. [ ] `IGraphicsService` 公共契约降为 Skia 内部；本阶段已建立后端适配，旧契约仍保留。
 10. [ ] 运行像素对照，记录基线、容差与已确认变化到 `research/pixel-baseline.md`。
 11. [ ] 更新 `docs/V2升级与运维指南.md`、`V2/*.md`、`AGENTS.md`、示例/Benchmark/测试。
-12. [ ] `rg` 零引用检查；Debug/Release 构建与全量测试；记录环境限制。
+12. [ ] `rg` 零引用检查；Debug/Release 构建与全量测试；本阶段完成构建和全量测试，旧引用清零留待删除步骤。
 13. [ ] 交独立复核；修复阻塞后按删除步骤分别提交并归档父任务。
 
 ## Validation Commands
@@ -46,3 +46,15 @@ git status --short
 - 每个删除步骤单独提交；按逆序 revert 可恢复到旧路径并存状态。
 - 配置回滚需同时恢复旧二进制与匹配配置备份；缓存键版本变化需清理或等待过期。
 - 不 push、不合并。
+
+## Progress Evidence
+
+- Debug/Release solution build：成功。
+- 全量测试：462 passed，4 skipped，0 failed。
+- 已验证旧 API/Silo 测试仍通过；RuntimeSnapshot 失败时回退旧 ConfigurationSnapshots。
+- 尚未切换 WMTS/XYZ，未删除旧类型；旧 `sourceTable/sourceSRID` 已转换为图层独立 SourceDefinition 并有测试。
+- 敏感工作区文件未读取、未修改、未提交。
+- Runtime WMS opt-in focused test：1 passed，0 failed。
+- WMS opt-in 只切换 GetMap；GetCapabilities/GetFeatureInfo、WMTS、XYZ 仍走旧入口。
+- WMTS/XYZ 暂缓原因：当前 `RenderRequest` 尚未携带 tile matrix set、matrix、row、col，
+  直接切换会使 TileReader 无法按请求读取正确瓦片；需要下一步先扩展请求模型并保持缓存/授权/取消语义。
