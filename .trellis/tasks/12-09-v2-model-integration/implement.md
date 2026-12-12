@@ -10,7 +10,7 @@
 
 1. [x] 注册新运行时：`RuntimeSnapshots`、`RenderService`、`IImageRenderBackend`、Runtime WMS 过渡服务；`RefreshConfigService` 优先尝试新发布并在旧配置不等价时回退。
 2. [x] 建立 WMS 显式切换：`UseRuntimeWms=false` 默认关闭；API 本地路径和 WMS Grain 的 GetMap 仅在开关开启且快照就绪时使用 RuntimeSnapshot/RenderService，未就绪时回退旧路径。GetCapabilities/GetFeatureInfo 保持旧路径。
-3. [ ] 切换 WMTS/XYZ：新增 `TileRenderAddress` 和 `RuntimeWmtsRenderService`，并由 `UseRuntimeWmts` 显式 opt-in；Runtime WMTS 已接入快照版本缓存的授权后读取、成功原子写入和快照释放回收，旧 WMTS 路径仍为默认。
+3. [x] 接入 WMTS/XYZ 瓦片过渡路径：XYZ 复用 WMTS Grain，因此 `UseRuntimeWmts` 同时控制两种瓦片协议；Runtime Tile 已接入矩阵/行列和快照版本缓存的授权后读取、成功原子写入和快照释放回收，旧路径仍为默认。能力文档尚未切换。
 4. [ ] 更新 Grain/控制器与 DI；新服务已注册，旧 Grain 默认仍走旧路径以保持旧配置回退。
 5. [ ] 删除旧渲染入口：`Map`、`Map.GetImageAsync`、旧 `Layer.RenderAsync` 调用与相关测试辅助。
 6. [ ] 删除旧 Store 与旧快照装配：`LayerStore`、`SourceStore`、`StyleGroupStore`、`IStyleGroupStore`、`ConfigurationSnapshots` 旧图；保留刷新服务。
