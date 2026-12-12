@@ -4,12 +4,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using System;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Orleans;
 using Orleans.Concurrency;
 using ZMap.Extensions;
 using ZMap.Ogc.Wms;
 using ZServer.Interfaces;
 using ZServer.Interfaces.WMS;
+using ZServer.Runtime;
+using ZServer;
 
 namespace ZServer.Grains.WMS;
 
@@ -61,6 +64,22 @@ public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider service
         string formatOptions, string cqlFilter, IDictionary<string, object> arguments,
         CancellationToken cancellationToken = default)
     {
+        var runtimeWms = services.GetService<RuntimeWmsRenderService>();
+        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
+        if (serverOptions?.UseRuntimeWms == true && runtimeWms?.IsReady == true)
+        {
+            using var runtimeResult = await runtimeWms.GetMapAsync(layers, styles, srs, bbox, width, height,
+                format, transparent, bgColor, cqlFilter, arguments, cancellationToken);
+            if (!runtimeResult.IsSuccess())
+            {
+                return ZServerResponseFactory.Failed(runtimeResult.Message, runtimeResult.Code,
+                    runtimeResult.Locator);
+            }
+
+            var runtimeBytes = await runtimeResult.Stream.ToArrayAsync(cancellationToken);
+            return ZServerResponseFactory.Ok(runtimeBytes, runtimeResult.ContentType ?? format);
+        }
+
         using var lease = snapshots.Acquire();
         var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
         using var result = await wmsService.GetMapAsync(layers, styles, srs, bbox, width, height, format,

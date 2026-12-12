@@ -10,9 +10,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Orleans;
 using ZMap;
 using ZMap.Extensions;
+using ZMap.Ogc;
 using ZMap.Ogc.Wms;
 using ZServer.Interfaces;
 using ZServer.Interfaces.WMS;
+using ZServer.Runtime;
 
 namespace ZServer.API.Controllers;
 
@@ -133,17 +135,33 @@ public class WMSController(
                 }
                 else
                 {
-                    using var lease = snapshots.Acquire();
-                    var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-                    using var result = await wmsService.GetMapAsync(layers, styles, srs, bbox, width, height, format,
-                        transparent, bgColor, time,
-                        formatOptions, filter, new Dictionary<string, object>
-                        {
-                            { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
-                            { "Bordered", bordered },
-                            { "Buffer", buffer },
-                            { "SD", sd }
-                        }, cancellationToken);
+                    var runtimeWms = services.GetService<RuntimeWmsRenderService>();
+                    MapResult result;
+                    if (options.Value.UseRuntimeWms && runtimeWms?.IsReady == true)
+                    {
+                        result = await runtimeWms.GetMapAsync(layers, styles, srs, bbox, width, height, format,
+                            transparent, bgColor, filter, new Dictionary<string, object>
+                            {
+                                { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                                { "Bordered", bordered },
+                                { "Buffer", buffer },
+                                { "SD", sd }
+                            }, cancellationToken);
+                    }
+                    else
+                    {
+                        using var lease = snapshots.Acquire();
+                        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
+                        result = await wmsService.GetMapAsync(layers, styles, srs, bbox, width, height, format,
+                            transparent, bgColor, time,
+                            formatOptions, filter, new Dictionary<string, object>
+                            {
+                                { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                                { "Bordered", bordered },
+                                { "Buffer", buffer },
+                                { "SD", sd }
+                            }, cancellationToken);
+                    }
                     if (!result.IsSuccess())
                     {
                         var response = ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
