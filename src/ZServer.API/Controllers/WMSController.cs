@@ -200,14 +200,24 @@ public class WMSController(
                 }
                 else
                 {
-                    using var lease = snapshots.Acquire();
-                    var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-                    var result = await wmsService.GetFeatureInfoAsync(layers, srs, bbox, width, height, infoFormat,
-                        featureCount, x, y,
-                        new Dictionary<string, object>
-                        {
-                            { Defaults.TraceIdentifier, HttpContext.TraceIdentifier }
-                        }, styles, filter, cancellationToken);
+                    var runtimeFeatureInfo = services.GetService<RuntimeWmsFeatureInfoService>();
+                    GetFeatureInfoResult result;
+                    if (options.Value.UseRuntimeWms && runtimeFeatureInfo?.IsReady == true)
+                    {
+                        result = await runtimeFeatureInfo.GetFeatureInfoAsync(layers, srs, bbox, width, height,
+                            infoFormat, featureCount, x, y, styles, filter, cancellationToken);
+                    }
+                    else
+                    {
+                        using var lease = snapshots.Acquire();
+                        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
+                        result = await wmsService.GetFeatureInfoAsync(layers, srs, bbox, width, height,
+                            infoFormat, featureCount, x, y,
+                            new Dictionary<string, object>
+                            {
+                                { Defaults.TraceIdentifier, HttpContext.TraceIdentifier }
+                            }, styles, filter, cancellationToken);
+                    }
 
                     if (!string.IsNullOrEmpty(result.Code) || result.Features == null)
                     {

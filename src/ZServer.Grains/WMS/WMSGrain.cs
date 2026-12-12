@@ -118,6 +118,25 @@ public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider service
         double x, double y, IDictionary<string, object> arguments, string styles = null, string cqlFilter = null,
         CancellationToken cancellationToken = default)
     {
+        var runtimeFeatureInfo = services.GetService<RuntimeWmsFeatureInfoService>();
+        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
+        if (serverOptions?.UseRuntimeWms == true && runtimeFeatureInfo?.IsReady == true)
+        {
+            var runtimeResult = await runtimeFeatureInfo.GetFeatureInfoAsync(layers, srs, bbox, width, height,
+                infoFormat, featureCount, x, y, styles, cqlFilter, cancellationToken);
+            if (!string.IsNullOrEmpty(runtimeResult.Code) || runtimeResult.Features == null)
+            {
+                return ZServerResponseFactory.Failed(
+                    string.IsNullOrEmpty(runtimeResult.Code)
+                        ? "The feature info request could not be completed."
+                        : runtimeResult.Message,
+                    string.IsNullOrEmpty(runtimeResult.Code) ? "InternalError" : runtimeResult.Code);
+            }
+
+            var runtimeJson = GeoJsonSerializer.Serialize(runtimeResult.Features);
+            return ZServerResponseFactory.Ok(Encoding.UTF8.GetBytes(runtimeJson), "application/json");
+        }
+
         using var lease = snapshots.Acquire();
         var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
         var modeState = await wmsService.GetFeatureInfoAsync(layers, srs, bbox,
