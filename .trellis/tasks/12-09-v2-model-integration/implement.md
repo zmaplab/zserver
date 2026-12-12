@@ -10,7 +10,7 @@
 
 1. [x] 注册新运行时：`RuntimeSnapshots`、`RenderService`、`IImageRenderBackend`、Runtime WMS 过渡服务；`RefreshConfigService` 优先尝试新发布并在旧配置不等价时回退。
 2. [x] 建立 WMS 显式切换：`UseRuntimeWms=false` 默认关闭；API 本地路径和 WMS Grain 的 GetMap 仅在开关开启且快照就绪时使用 RuntimeSnapshot/RenderService，未就绪时回退旧路径。GetCapabilities/GetFeatureInfo 保持旧路径。
-3. [ ] 切换 WMTS/XYZ：新增 `TileRenderAddress` 和 `RuntimeWmtsRenderService`，并由 `UseRuntimeWmts` 显式 opt-in；旧缓存路径仍为默认。新 Runtime WMTS 尚未接入旧 SnapshotTileCache 写入。
+3. [ ] 切换 WMTS/XYZ：新增 `TileRenderAddress` 和 `RuntimeWmtsRenderService`，并由 `UseRuntimeWmts` 显式 opt-in；Runtime WMTS 已接入快照版本缓存的授权后读取、成功原子写入和快照释放回收，旧 WMTS 路径仍为默认。
 4. [ ] 更新 Grain/控制器与 DI；新服务已注册，旧 Grain 默认仍走旧路径以保持旧配置回退。
 5. [ ] 删除旧渲染入口：`Map`、`Map.GetImageAsync`、旧 `Layer.RenderAsync` 调用与相关测试辅助。
 6. [ ] 删除旧 Store 与旧快照装配：`LayerStore`、`SourceStore`、`StyleGroupStore`、`IStyleGroupStore`、`ConfigurationSnapshots` 旧图；保留刷新服务。
@@ -58,4 +58,5 @@ git status --short
 - WMS opt-in 只切换 GetMap；GetCapabilities/GetFeatureInfo、WMTS、XYZ 仍走旧入口。
 - WMTS/XYZ 暂缓原因：当前 `RenderRequest` 尚未携带 tile matrix set、matrix、row、col，
   直接切换会使 TileReader 无法按请求读取正确瓦片；需要下一步先扩展请求模型并保持缓存/授权/取消语义。
-- `TileRenderAddress` 已加入 RenderRequest；Runtime WMTS 入口现可按正确矩阵/行列读取，但暂不写旧 SnapshotTileCache。
+- `TileRenderAddress` 已加入 RenderRequest；Runtime WMTS 入口现可按正确矩阵/行列读取并写入快照版本缓存。
+- RuntimeSnapshot 已关联 `SnapshotTileCache` 版本身份；Runtime WMTS 缓存键包含该版本，失败/取消不发布最终文件。

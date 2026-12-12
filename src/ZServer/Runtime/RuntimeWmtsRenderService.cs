@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using ZMap.Infrastructure;
 using ZMap;
 using ZMap.Infrastructure;
 using ZMap.Ogc;
@@ -85,6 +86,18 @@ public sealed class RuntimeWmtsRenderService
             return new MapResult(Stream.Null, "LayerNotDefined", "No authorized layers were selected.");
         }
 
+        var bordered = arguments != null &&
+                       arguments.TryGetValue("Bordered", out var borderedValue) &&
+                       borderedValue is true;
+        var cachePath = string.IsNullOrWhiteSpace(lease.Snapshot.TileCacheVersion)
+            ? null
+            : Utility.GetWmtsPath(layers, filter, mediaType, tileMatrixSet, tileMatrix, tileRow, tileCol,
+                bordered, styles, lease.Snapshot.TileCacheVersion).FullPath;
+        if (cachePath != null && File.Exists(cachePath) && new FileInfo(cachePath).Length > 0)
+        {
+            return new MapResult(File.OpenRead(cachePath), null, null, null, mediaType);
+        }
+
         var request = new RenderRequest(
             selections.ToImmutableArray(),
             lease.Snapshot.Version,
@@ -95,9 +108,7 @@ public sealed class RuntimeWmtsRenderService
                 Width = gridSet.TileWidth,
                 Height = gridSet.TileHeight,
                 Transparent = true,
-                Bordered = arguments != null &&
-                           arguments.TryGetValue("Bordered", out var bordered) &&
-                           bordered is true
+                Bordered = bordered
             },
             gridSet.SRID,
             new Zoom(tile.ScaleDenominator, ZoomUnits.Scale),
@@ -111,6 +122,60 @@ public sealed class RuntimeWmtsRenderService
             Tile = new TileRenderAddress(tileMatrixSet, tileMatrix, tileRow, tileCol)
         };
         var stream = await _renderService.RenderAsync(request);
+        if (cachePath != null)
+        {
+            try
+            {
+                await WriteCacheAsync(cachePath, stream, cancellationToken);
+            }
+            catch
+            {
+                await stream.DisposeAsync();
+                throw;
+            }
+
+            stream.Position = 0;
+        }
+
         return new MapResult(stream, null, null, null, mediaType);
+    }
+
+    private static async Task WriteCacheAsync(string path, Stream image,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentNullException.ThrowIfNull(image);
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
+                               FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                if (image.CanSeek)
+                {
+                    image.Position = 0;
+                }
+
+                await image.CopyToAsync(output, cancellationToken);
+                await output.FlushAsync(cancellationToken);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, path, true);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+            {
+                File.Delete(temporary);
+            }
+        }
     }
 }

@@ -16,6 +16,7 @@ namespace ZServer.Runtime;
 public sealed class RuntimeSnapshot : IDisposable
 {
     private int _disposed;
+    private string _tileCacheVersion;
 
     /// <summary>创建运行时快照。</summary>
     public RuntimeSnapshot(
@@ -42,12 +43,34 @@ public sealed class RuntimeSnapshot : IDisposable
     /// <summary>运行时图层组。</summary>
     public ImmutableDictionary<string, RuntimeLayerGroup> Groups { get; }
 
+    /// <summary>当前快照关联的版本化瓦片缓存身份；未由管理器发布时为空。</summary>
+    internal string TileCacheVersion => _tileCacheVersion;
+
+    /// <summary>由 RuntimeSnapshots 关联版本化瓦片缓存目录。</summary>
+    internal void AttachTileCacheVersion(string version)
+    {
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            throw new ArgumentException("Tile cache version is required.", nameof(version));
+        }
+
+        if (Interlocked.CompareExchange(ref _tileCacheVersion, version, null) != null)
+        {
+            throw new InvalidOperationException("Tile cache version is already attached.");
+        }
+    }
+
     /// <summary>释放快照持有的数据源目录。</summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
             Model.Sources.Dispose();
+            var cacheVersion = Interlocked.Exchange(ref _tileCacheVersion, null);
+            if (cacheVersion != null)
+            {
+                SnapshotTileCache.Shared.Release(cacheVersion);
+            }
         }
     }
 }
@@ -133,6 +156,7 @@ public sealed class RuntimeSnapshots : IDisposable
         ThrowIfDisposed();
         var version = Interlocked.Increment(ref _version);
         var candidate = await _builder(configurations, version, cancellationToken);
+        candidate.AttachTileCacheVersion(SnapshotTileCache.Shared.NewVersion());
         RuntimeSnapshot previous;
         lock (_sync)
         {
