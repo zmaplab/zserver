@@ -5,10 +5,13 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Text;
+using System.Xml.Linq;
 using ZMap;
 using ZMap.Ogc;
 using ZMap.Ogc.Wms;
 using ZMap.Permission;
+using ZMap.Runtime;
 using ZServer.Rendering;
 
 namespace ZServer.Runtime;
@@ -33,6 +36,47 @@ public sealed class RuntimeWmsRenderService
 
     /// <summary>判断新运行时路径是否已有可用快照。</summary>
     public bool IsReady => _snapshots.IsReady;
+
+    /// <summary>生成 Runtime 图层、授权结果和后端格式对应的 WMS 能力文档。</summary>
+    public async Task<MapResult> GetCapabilitiesAsync(string version,
+        IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
+    {
+        using var lease = _snapshots.Acquire();
+        var visible = new List<RuntimeLayer>();
+        foreach (var layer in lease.Snapshot.Layers.Values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (layer.Enabled && layer.IsPublishedFor(ServiceType.WMS) &&
+                await _permissionService.EnforceAsync("read", layer.Name, PolicyEffect.Allow))
+            {
+                visible.Add(layer);
+            }
+        }
+
+        var xlink = XNamespace.Get("http://www.w3.org/1999/xlink");
+        var document = new XDocument(
+            new XDeclaration("1.0", "utf-8", null),
+            new XElement("WMT_MS_Capabilities",
+                new XAttribute("version", "1.1.1"),
+                new XAttribute(XNamespace.Xmlns + "xlink", xlink),
+                new XElement("Service",
+                    new XElement("Name", "OGC:WMS"),
+                    new XElement("Title", "ZServer")),
+                new XElement("Capability",
+                    new XElement("Request",
+                        new XElement("GetCapabilities",
+                            new XElement("Format", "application/vnd.ogc.wms_xml")),
+                        new XElement("GetMap",
+                            _renderService.Capabilities.AdvertisedFormats.Select(x =>
+                                new XElement("Format", x))),
+                        new XElement("GetFeatureInfo", new XElement("Format", "application/json"))),
+                    new XElement("Layer",
+                        new XElement("Title", "ZServer"),
+                        visible.Select(CreateWmsLayerElement)))));
+        var bytes = Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+                                           document.ToString());
+        return new MapResult(new MemoryStream(bytes), null, null);
+    }
 
     /// <summary>
     /// 解析 WMS 参数、选择 RuntimeLayer 并调用 RenderService。
@@ -104,5 +148,26 @@ public sealed class RuntimeWmsRenderService
             cancellationToken);
         var stream = await _renderService.RenderAsync(request);
         return new MapResult(stream, null, null, null, format);
+    }
+
+    private static XElement CreateWmsLayerElement(RuntimeLayer layer)
+    {
+        var element = new XElement("Layer",
+            new XAttribute("queryable", layer.Queryable ? "1" : "0"),
+            new XElement("Name", layer.RequestName),
+            new XElement("Title", layer.Name));
+        if (layer.SourceInfo.Srid is { } srid)
+        {
+            element.Add(new XElement("SRS", $"EPSG:{srid}"));
+        }
+
+        foreach (var style in layer.AvailableStyles)
+        {
+            element.Add(new XElement("Style",
+                new XElement("Name", style.Id),
+                new XElement("Title", style.Name ?? style.Id)));
+        }
+
+        return element;
     }
 }

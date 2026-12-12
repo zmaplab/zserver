@@ -241,14 +241,25 @@ public class WMSController(
                 }
                 else
                 {
-                    using var lease = snapshots.Acquire();
-                    var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-                    using var result = await wmsService.GetCapabilitiesAsync(version, format,
-                        new Dictionary<string, object>
-                        {
-                            { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
-                            { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
-                        }, cancellationToken);
+                    var runtimeWms = services.GetService<RuntimeWmsRenderService>();
+                    MapResult result;
+                    var capabilityArguments = new Dictionary<string, object>
+                    {
+                        { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                        { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
+                    };
+                    if (options.Value.UseRuntimeWms && runtimeWms?.IsReady == true)
+                    {
+                        result = await runtimeWms.GetCapabilitiesAsync(version, capabilityArguments,
+                            cancellationToken);
+                    }
+                    else
+                    {
+                        using var lease = snapshots.Acquire();
+                        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
+                        result = await wmsService.GetCapabilitiesAsync(version, format, capabilityArguments,
+                            cancellationToken);
+                    }
                     if (!result.IsSuccess())
                     {
                         var response = ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);

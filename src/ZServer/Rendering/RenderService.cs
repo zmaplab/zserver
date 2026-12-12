@@ -29,6 +29,9 @@ public sealed class RenderService
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
     }
 
+    /// <summary>当前渲染后端声明的输出能力。</summary>
+    public ImageBackendCapabilities Capabilities => _backend.Capabilities;
+
     /// <summary>执行一次请求级渲染。</summary>
     /// <param name="request">不可变渲染请求。</param>
     /// <returns>调用方拥有并负责释放的编码流。</returns>

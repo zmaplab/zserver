@@ -26,6 +26,21 @@ public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider service
     public async ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
         IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
     {
+        var runtimeWms = services.GetService<RuntimeWmsRenderService>();
+        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
+        if (serverOptions?.UseRuntimeWms == true && runtimeWms?.IsReady == true)
+        {
+            using var runtimeResult = await runtimeWms.GetCapabilitiesAsync(version, arguments, cancellationToken);
+            if (!runtimeResult.IsSuccess())
+            {
+                return ZServerResponseFactory.Failed(runtimeResult.Message, runtimeResult.Code,
+                    runtimeResult.Locator);
+            }
+
+            var runtimeBytes = await runtimeResult.Stream.ToArrayAsync(cancellationToken);
+            return ZServerResponseFactory.Ok(runtimeBytes, "application/vnd.ogc.wms_xml");
+        }
+
         using var lease = snapshots.Acquire();
         var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
         using var result = await wmsService.GetCapabilitiesAsync(version, format, arguments, cancellationToken);
