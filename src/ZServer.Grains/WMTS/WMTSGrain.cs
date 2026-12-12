@@ -20,6 +20,21 @@ public class WMTSGrain(ConfigurationSnapshots snapshots, IServiceProvider servic
     public async ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
         IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
     {
+        var runtimeWmts = services.GetService<RuntimeWmtsRenderService>();
+        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
+        if (serverOptions?.UseRuntimeWmts == true && runtimeWmts?.IsReady == true)
+        {
+            using var runtimeResult = await runtimeWmts.GetCapabilitiesAsync(arguments, cancellationToken);
+            if (!runtimeResult.IsSuccess())
+            {
+                return ZServerResponseFactory.Failed(runtimeResult.Message, runtimeResult.Code,
+                    runtimeResult.Locator);
+            }
+
+            var runtimeBytes = await runtimeResult.Stream.ToArrayAsync(cancellationToken);
+            return ZServerResponseFactory.Ok(runtimeBytes, "application/xml");
+        }
+
         using var lease = snapshots.Acquire();
         var wmtsService = ActivatorUtilities.CreateInstance<WmtsService>(services, lease.LayerQuery, lease.GridSets);
         using var result = await wmtsService.GetCapabilitiesAsync(version, format, arguments, cancellationToken);
