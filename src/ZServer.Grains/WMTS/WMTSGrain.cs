@@ -3,11 +3,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using System;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Orleans;
 using ZMap.Extensions;
 using ZMap.Ogc.Wmts;
 using ZServer.Interfaces;
 using ZServer.Interfaces.WMTS;
+using ZServer.Runtime;
+using ZServer;
 
 namespace ZServer.Grains.WMTS;
 
@@ -35,6 +38,22 @@ public class WMTSGrain(ConfigurationSnapshots snapshots, IServiceProvider servic
         int tileCol, string cqlFilter, IDictionary<string, object> arguments,
         CancellationToken cancellationToken = default)
     {
+        var runtimeWmts = services.GetService<RuntimeWmtsRenderService>();
+        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
+        if (serverOptions?.UseRuntimeWmts == true && runtimeWmts?.IsReady == true)
+        {
+            var runtimeResult = await runtimeWmts.GetTileAsync(layers, styles, format, tileMatrixSet,
+                tileMatrix, tileRow, tileCol, cqlFilter, arguments, cancellationToken);
+            if (!runtimeResult.IsSuccess())
+            {
+                return ZServerResponseFactory.Failed(runtimeResult.Message, runtimeResult.Code);
+            }
+
+            await using var runtimeStream = runtimeResult.Stream;
+            var runtimeBytes = await runtimeStream.ToArrayAsync(cancellationToken);
+            return ZServerResponseFactory.Ok(runtimeBytes, runtimeResult.ContentType ?? format);
+        }
+
         using var lease = snapshots.Acquire();
         var wmtsService = ActivatorUtilities.CreateInstance<WmtsService>(services, lease.LayerQuery, lease.GridSets);
         arguments = new Dictionary<string, object>(arguments) { ["ConfigurationVersion"] = lease.Version };

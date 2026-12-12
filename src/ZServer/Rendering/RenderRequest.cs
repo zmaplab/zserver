@@ -19,7 +19,18 @@ public sealed record RenderRequest(
     string BackgroundColor,
     double PixelRatio,
     ImmutableDictionary<string, object> Environment,
-    CancellationToken CancellationToken);
+    CancellationToken CancellationToken)
+{
+    /// <summary>可选瓦片地址；非瓦片渲染请求为 null。</summary>
+    public TileRenderAddress Tile { get; init; }
+}
+
+/// <summary>瓦片请求地址，供 TileReader 按矩阵和行列读取正确瓦片。</summary>
+public sealed record TileRenderAddress(
+    string TileMatrixSet,
+    string TileMatrix,
+    int TileRow,
+    int TileCol);
 
 /// <summary>渲染请求验证器。</summary>
 public static class RenderRequestValidator

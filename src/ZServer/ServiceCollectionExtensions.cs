@@ -87,6 +87,7 @@ public static class ServiceCollectionExtensions
             new SkiaImageRenderBackend(provider.GetRequiredService<IGraphicsServiceProvider>()));
         serviceCollection.TryAddScoped<RenderService>();
         serviceCollection.TryAddScoped<RuntimeWmsRenderService>();
+        serviceCollection.TryAddScoped<RuntimeWmtsRenderService>();
         serviceCollection.AddMemoryCache();
         serviceCollection.AddHttpClient("ZServer.RemoteWmts")
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });

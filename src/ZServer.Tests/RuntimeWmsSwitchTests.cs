@@ -15,5 +15,7 @@ public class RuntimeWmsSwitchTests
     {
         Assert.False(new ApiServerOptions().UseRuntimeWms);
         Assert.False(new CoreServerOptions().UseRuntimeWms);
+        Assert.False(new ApiServerOptions().UseRuntimeWmts);
+        Assert.False(new CoreServerOptions().UseRuntimeWmts);
     }
 }

@@ -150,12 +150,16 @@ public sealed class RenderService
         }
         else if (reader is ITileReader tileReader)
         {
-            var matrix = zoom.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var image = await tileReader.ReadAsync(new TileReadRequest(
+            var tile = context.Request.Tile ?? new TileRenderAddress(
                 info.GridSet,
-                matrix,
+                zoom.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 0,
-                0,
+                0);
+            var image = await tileReader.ReadAsync(new TileReadRequest(
+                tile.TileMatrixSet,
+                tile.TileMatrix,
+                tile.TileCol,
+                tile.TileRow,
                 Format: context.Request.Format), context.CancellationToken);
             if (image == null)
             {
