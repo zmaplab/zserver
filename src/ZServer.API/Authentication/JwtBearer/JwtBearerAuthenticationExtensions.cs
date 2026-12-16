@@ -1,15 +1,11 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
-using ZMap.Infrastructure;
 
 namespace ZServer.API.Authentication.JwtBearer;
 
@@ -18,16 +14,6 @@ namespace ZServer.API.Authentication.JwtBearer;
 /// </summary>
 public static class JwtBearerAuthenticationExtensions
 {
-    /// <summary>
-    /// 
-    /// </summary>
-    public static readonly ILogger Logger;
-
-    static JwtBearerAuthenticationExtensions()
-    {
-        Logger = Log.CreateLogger(nameof(JwtBearerAuthenticationExtensions));
-    }
-
     /// <summary>
     /// 
     /// </summary>
@@ -131,7 +117,8 @@ public static class JwtBearerAuthenticationExtensions
                 ValidateIssuerSigningKey = jwtBearerSettings.ValidateIssuerSigningKey,
                 IssuerSigningKey = localKey,
                 ValidateIssuer = jwtBearerSettings.ValidateIssuer,
-                ValidIssuer = jwtBearerSettings.ValidIssuer,
+                // OIDC 模式下，ValidIssuer 可以不配置，框架会从发现文档中获取 issuer 并进行验证。
+                // ValidIssuer = jwtBearerSettings.ValidIssuer,
                 ValidateAudience = jwtBearerSettings.ValidateAudience,
                 ValidAudience = validAudience,
                 ValidateLifetime = jwtBearerSettings.ValidateLifetime,
@@ -139,44 +126,49 @@ public static class JwtBearerAuthenticationExtensions
                 NameClaimType = "sub",
                 RoleClaimType = "role"
             };
-            options.Events = new JwtBearerEvents
+            if (useLocalKey)
             {
-                //  ZServer 支持多种认证方案同时启用, JWT 失败不等于全部失败
-                // 提前设置 HTTP 状态码可能干扰最终响应
-                // OnAuthenticationFailed 更适合记录认证失败日志，不应该负责最终响应状态
-                // OnAuthenticationFailed = context =>
-                // {
-                //     context.Response.StatusCode = 401;
-                //     return Task.CompletedTask;
-                // },
-                // COMMENT 已经改到 AddAuthorization 中的 policy.RequireAssertion 里去做 scope 校验
-                // OnTokenValidated = ctx =>
-                // {
-                //     if (ctx.Principal == null)
-                //     {
-                //         return Task.CompletedTask;
-                //     }
-                //
-                //     var scopeClaim = ctx.Principal.FindFirst("scope");
-                //     if (scopeClaim != null && !string.IsNullOrWhiteSpace(scopeClaim.Value))
-                //     {
-                //         var scopes = scopeClaim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                //         if (ctx.Principal.Identity is not ClaimsIdentity identity)
-                //         {
-                //             return Task.CompletedTask;
-                //         }
-                //
-                //         // 删除原始单条scope，插入多条独立scope claim
-                //         identity.RemoveClaim(scopeClaim);
-                //         foreach (var s in scopes)
-                //         {
-                //             identity.AddClaim(new Claim("scope", s));
-                //         }
-                //     }
-                //
-                //     return Task.CompletedTask;
-                // }
-            };
+                options.TokenValidationParameters.ValidIssuer = jwtBearerSettings.ValidIssuer;
+            }
+
+            // options.Events = new JwtBearerEvents
+            // {
+            //  ZServer 支持多种认证方案同时启用, JWT 失败不等于全部失败
+            // 提前设置 HTTP 状态码可能干扰最终响应
+            // OnAuthenticationFailed 更适合记录认证失败日志，不应该负责最终响应状态
+            // OnAuthenticationFailed = context =>
+            // {
+            //     context.Response.StatusCode = 401;
+            //     return Task.CompletedTask;
+            // },
+            // COMMENT 已经改到 AddAuthorization 中的 policy.RequireAssertion 里去做 scope 校验
+            // OnTokenValidated = ctx =>
+            // {
+            //     if (ctx.Principal == null)
+            //     {
+            //         return Task.CompletedTask;
+            //     }
+            //
+            //     var scopeClaim = ctx.Principal.FindFirst("scope");
+            //     if (scopeClaim != null && !string.IsNullOrWhiteSpace(scopeClaim.Value))
+            //     {
+            //         var scopes = scopeClaim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            //         if (ctx.Principal.Identity is not ClaimsIdentity identity)
+            //         {
+            //             return Task.CompletedTask;
+            //         }
+            //
+            //         // 删除原始单条scope，插入多条独立scope claim
+            //         identity.RemoveClaim(scopeClaim);
+            //         foreach (var s in scopes)
+            //         {
+            //             identity.AddClaim(new Claim("scope", s));
+            //         }
+            //     }
+            //
+            //     return Task.CompletedTask;
+            // }
+            // };
         });
 
         return builder;
