@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -76,7 +77,8 @@ public static class AuthenticationExtensions
         if (authenticationSchemes.Contains("JwtBearer", StringComparer.OrdinalIgnoreCase))
         {
             logger.LogInformation("Adding JwtBearer authentication");
-            builder.Services.AddJwtBearerAuthentication(authenticationBuilder, builder.Configuration, apiName);
+            builder.Services.AddJwtBearerAuthentication(authenticationBuilder, builder.Configuration, apiName,
+                builder.Environment);
         }
 
         if (authenticationSchemes.Contains("Token", StringComparer.OrdinalIgnoreCase))
@@ -102,8 +104,37 @@ public static class AuthenticationExtensions
             {
                 policy.AddAuthenticationSchemes(authenticationSchemes);
                 policy.RequireAuthenticatedUser();
-                policy.RequireClaim("scope", apiName);
+                policy.RequireAssertion(context => HasScope(context.User, apiName));
             });
         });
+    }
+    
+    private static bool HasScope(ClaimsPrincipal user, string requiredScope)
+    {
+        foreach (var claim in user.Claims)
+        {
+            if (!string.Equals(claim.Type, "scope", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // 快速路径：单个 scope 直接匹配
+            if (claim.Value == requiredScope)
+            {
+                return true;
+            }
+
+            // 兼容空格分隔的多个 scope
+            var value = claim.Value.AsSpan();
+            foreach (var range in value.Split(' '))
+            {
+                if (value[range].SequenceEqual(requiredScope.AsSpan()))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

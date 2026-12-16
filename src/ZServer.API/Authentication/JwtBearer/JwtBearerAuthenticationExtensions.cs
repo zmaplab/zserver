@@ -1,15 +1,15 @@
 using System;
-using System.Net.Http;
-using System.Security.Claims;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Collections.Generic;
+using System.IO;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.IdentityModel.Protocols;
-using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
+using ZMap.Infrastructure;
 
 namespace ZServer.API.Authentication.JwtBearer;
 
@@ -21,153 +21,191 @@ public static class JwtBearerAuthenticationExtensions
     /// <summary>
     /// 
     /// </summary>
+    public static readonly ILogger Logger;
+
+    static JwtBearerAuthenticationExtensions()
+    {
+        Logger = Log.CreateLogger(nameof(JwtBearerAuthenticationExtensions));
+    }
+
+    /// <summary>
+    /// 
+    /// </summary>
     /// <param name="services"></param>
     /// <param name="builder"></param>
     /// <param name="configuration"></param>
     /// <param name="apiName"></param>
+    /// <param name="environment"></param>
     /// <returns></returns>
     /// <exception cref="ArgumentException"></exception>
+    /// <exception cref="InvalidOperationException"></exception>
     public static AuthenticationBuilder AddJwtBearerAuthentication(this IServiceCollection services,
         AuthenticationBuilder builder,
-        IConfiguration configuration, string apiName)
+        IConfiguration configuration,
+        string apiName,
+        IWebHostEnvironment environment)
     {
-        var jwtBearerOptions = configuration.GetSection("JwtBearer").Get<JwtBearerSettings>();
-        if (jwtBearerOptions == null)
+        var jwtBearerSettings = configuration.GetSection("JwtBearer").Get<JwtBearerSettings>();
+        if (jwtBearerSettings == null)
         {
             throw new ArgumentException("JwtBearer options not found in the configuration file.");
         }
 
-        var rsaSecurityKey = RsaSecurityKeyHelper.GetRsaSecurityKey(jwtBearerOptions.KeyPath);
-        if (rsaSecurityKey != null)
+        if (string.IsNullOrWhiteSpace(jwtBearerSettings.KeyPath) &&
+            string.IsNullOrWhiteSpace(jwtBearerSettings.Authority) &&
+            string.IsNullOrWhiteSpace(jwtBearerSettings.MetadataAddress))
         {
-            services.AddKeyedSingleton("JwtBearerRsaSecurityKey", rsaSecurityKey);
+            throw new InvalidOperationException(
+                "JwtBearer requires KeyPath, Authority or MetadataAddress.");
         }
+
+        var validAudience = string.IsNullOrWhiteSpace(jwtBearerSettings.ValidAudience)
+            ? apiName
+            : jwtBearerSettings.ValidAudience;
+
+        if (string.IsNullOrWhiteSpace(validAudience))
+        {
+            throw new InvalidOperationException("JwtBearer:ValidAudience and ApiName cannot both be empty.");
+        }
+
+        // 对于本地 RSA 验签，这个要求是合理的。
+        // 但是 OIDC 模式可以从发现文档中获取 issuer，框架能够使用该信息进行签发者验证。
+        // 因此这里强制要求配置 ValidIssuer 可能造成重复维护。
+        var localKey = LoadLocalKey(jwtBearerSettings);
+        var useLocalKey = localKey != null;
+
+        if (useLocalKey &&
+            jwtBearerSettings.ValidateIssuer &&
+            string.IsNullOrWhiteSpace(jwtBearerSettings.ValidIssuer))
+        {
+            throw new InvalidOperationException(
+                "JwtBearer:ValidIssuer is required for local RSA validation.");
+        }
+
+        // 生产环境 issuer/audience/lifetime 必填
+        if (!environment.IsDevelopment() &&
+            (!jwtBearerSettings.ValidateIssuer ||
+             !jwtBearerSettings.ValidateAudience ||
+             !jwtBearerSettings.ValidateLifetime))
+        {
+            throw new InvalidOperationException(
+                "Production JwtBearer configuration must enable issuer, audience, and lifetime validation.");
+        }
+
 
         builder.AddJwtBearer("JwtBearer", options =>
         {
-            // 1. 不要设置 Authority！
-            options.Authority = null;
-
-            // 2. 手动设置元数据地址（或直接给密钥）
-            if (rsaSecurityKey != null)
+            // 自建 JWT（无 OIDC IdP，静态密钥）
+            // 不要设置 Authority，MetadataAddress，RequireHttpsMetadata
+            if (localKey != null)
             {
-                // 可选：禁用自动发现配置的额外校验
+                options.Authority = null;
+                options.MetadataAddress = null!;
                 options.ConfigurationManager = null;
-                options.TokenValidationParameters.IssuerSigningKey = rsaSecurityKey;
             }
             else
             {
-                // 手动设置元数据地址
-                options.MetadataAddress = jwtBearerOptions.GetMetadataAddress();
+                // 冲突：如果你手动设置了 `ConfigurationManager`，Authority **失效**。
+                options.Authority = jwtBearerSettings.Authority?.TrimEnd('/');
+                // 仅设置 MetadataAddress，**不设置 Authority → 不会自动填充 ValidIssuer，iss 校验失败**。
+                if (jwtBearerSettings.MetadataAddress != null)
+                {
+                    options.MetadataAddress = jwtBearerSettings.MetadataAddress;
+                }
+
+                // 是否强制**发现文档 (metadata) 端点必须为 HTTPS**
+                // 仅管控 `.well-known/openid-configuration` 的下载地址协议；**不会管控 jwks_uri**
+                options.RequireHttpsMetadata = jwtBearerSettings.RequireHttpsMetadata;
             }
 
-            options.Audience = apiName;
-            options.Events = new JwtBearerEvents
-            {
-                OnAuthenticationFailed = context =>
-                {
-                    context.Response.StatusCode = 401;
-                    return Task.CompletedTask;
-                }
-            };
-
+            options.Audience = validAudience;
+            // 控制 **JWT payload 字段 → .NET Claim 类型名称 的自动映射转换开关**
+            // sub -> ClaimTypes.NameIdentifier: http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier
+            // 关闭是现在 WebApi / OIDC 项目**最推荐的现代配置**。
+            options.MapInboundClaims = false;
+            // 关闭后 HttpContext.GetTokenAsync("access_token") 返回 null，但可节省内存
+            options.SaveToken = false;
+            options.IncludeErrorDetails = environment.IsDevelopment();
             options.TokenValidationParameters = new TokenValidationParameters
             {
-                // Aud 验证
-                ValidateAudience = jwtBearerOptions.ValidateAudience,
-                // 开启 Issuer 验证
-                ValidateIssuer = jwtBearerOptions.ValidateIssuer,
-                ValidIssuer = jwtBearerOptions.ValidIssuer,
-                // 验证过期
-                ValidateLifetime = jwtBearerOptions.ValidateLifetime
+                ValidateIssuerSigningKey = jwtBearerSettings.ValidateIssuerSigningKey,
+                IssuerSigningKey = localKey,
+                ValidateIssuer = jwtBearerSettings.ValidateIssuer,
+                ValidIssuer = jwtBearerSettings.ValidIssuer,
+                ValidateAudience = jwtBearerSettings.ValidateAudience,
+                ValidAudience = validAudience,
+                ValidateLifetime = jwtBearerSettings.ValidateLifetime,
+                RequireSignedTokens = true,
+                NameClaimType = "sub",
+                RoleClaimType = "role"
             };
-
-            var metadataAddress = jwtBearerOptions.GetMetadataAddress();
-            options.ConfigurationManager = new ConfigurationManager<OpenIdConnectConfiguration>(
-                metadataAddress,
-                new OpenIdConnectConfigurationRetriever(),
-                new HttpDocumentRetriever(new HttpClient(new HttpClientProxy()))
-            );
-            // 关键2：Token解析完成后，拦截拆分scope为多条Claim
-            options.Events.OnTokenValidated = ctx =>
+            options.Events = new JwtBearerEvents
             {
-                if (ctx.Principal == null)
-                {
-                    return Task.CompletedTask;
-                }
-
-                var scopeClaim = ctx.Principal.FindFirst("scope");
-                if (scopeClaim != null && !string.IsNullOrWhiteSpace(scopeClaim.Value))
-                {
-                    var scopes = scopeClaim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                    if (ctx.Principal.Identity is not ClaimsIdentity identity)
-                    {
-                        return Task.CompletedTask;
-                    }
-
-                    // 删除原始单条scope，插入多条独立scope claim
-                    identity.RemoveClaim(scopeClaim);
-                    foreach (var s in scopes)
-                    {
-                        identity.AddClaim(new Claim("scope", s));
-                    }
-                }
-
-                return Task.CompletedTask;
+                //  ZServer 支持多种认证方案同时启用, JWT 失败不等于全部失败
+                // 提前设置 HTTP 状态码可能干扰最终响应
+                // OnAuthenticationFailed 更适合记录认证失败日志，不应该负责最终响应状态
+                // OnAuthenticationFailed = context =>
+                // {
+                //     context.Response.StatusCode = 401;
+                //     return Task.CompletedTask;
+                // },
+                // COMMENT 已经改到 AddAuthorization 中的 policy.RequireAssertion 里去做 scope 校验
+                // OnTokenValidated = ctx =>
+                // {
+                //     if (ctx.Principal == null)
+                //     {
+                //         return Task.CompletedTask;
+                //     }
+                //
+                //     var scopeClaim = ctx.Principal.FindFirst("scope");
+                //     if (scopeClaim != null && !string.IsNullOrWhiteSpace(scopeClaim.Value))
+                //     {
+                //         var scopes = scopeClaim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                //         if (ctx.Principal.Identity is not ClaimsIdentity identity)
+                //         {
+                //             return Task.CompletedTask;
+                //         }
+                //
+                //         // 删除原始单条scope，插入多条独立scope claim
+                //         identity.RemoveClaim(scopeClaim);
+                //         foreach (var s in scopes)
+                //         {
+                //             identity.AddClaim(new Claim("scope", s));
+                //         }
+                //     }
+                //
+                //     return Task.CompletedTask;
+                // }
             };
         });
 
         return builder;
     }
 
-    private class JwtBearerSettings
+    private static RsaSecurityKey LoadLocalKey(JwtBearerSettings settings)
     {
-        public string Authority { get; set; }
-        public bool RequireHttpsMetadata { get; set; } = true;
-        public bool ValidateAudience { get; set; } = true;
-        public bool ValidateIssuer { get; set; } = true;
-        public string ValidIssuer { get; set; }
-        public bool ValidateLifetime { get; set; } = true;
-
-        // ReSharper disable once UnusedAutoPropertyAccessor.Global
-        public string MetadataAddress { get; set; }
-        public string KeyPath { get; set; }
-
-        /// <summary>
-        /// Authority: https + RequireHttpsMetadata: true ->  MetadataAddress: ""
-        /// Authority: https + RequireHttpsMetadata: false ->  MetadataAddress: "http://"
-        /// Authority: http + RequireHttpsMetadata: true ->  MetadataAddress: ""
-        /// Authority: http + RequireHttpsMetadata: true ->  MetadataAddress: "http://"
-        /// </summary>
-        /// <returns></returns>
-        public string GetMetadataAddress()
+        if (string.IsNullOrWhiteSpace(settings.KeyPath))
         {
-            if (string.IsNullOrEmpty(MetadataAddress) &&
-                !string.IsNullOrEmpty(Authority))
-            {
-                var authority = Authority.Replace("http://", string.Empty).Replace("https://", string.Empty)
-                    .TrimEnd("/");
-                var schema = RequireHttpsMetadata ? "https" : "http";
-                return $"{schema}://{authority}/.well-known/openid-configuration";
-            }
-
-            throw new ArgumentException("Authority or MetadataAddress cannot be null or empty.");
+            return null;
         }
-    }
 
-    class HttpClientProxy : HttpClientHandler
-    {
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
-            CancellationToken cancellationToken)
+        var path = Path.GetFullPath(settings.KeyPath);
+        if (!File.Exists(path))
         {
-            var response = await base.SendAsync(request, cancellationToken);
-            if (response.IsSuccessStatusCode)
-            {
-                return response;
-            }
+            throw new InvalidOperationException(
+                $"Unable to load RSA JWK from JwtBearer:KeyPath '{path}', file is not exist.");
+        }
 
-            throw new HttpRequestException(
-                $"Request: {request.RequestUri}, status code: {response.StatusCode}, response: {await response.Content.ReadAsStringAsync(cancellationToken)}");
+        try
+        {
+            var key = RsaSecurityKeyHelper.GetRsaSecurityKey(path);
+            return key;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"Unable to load RSA JWK from JwtBearer:KeyPath '{path}'.",
+                ex);
         }
     }
 }
