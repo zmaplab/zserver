@@ -1,8 +1,6 @@
 # PROJECT KNOWLEDGE BASE
 
-**Generated:** 2026-05-25
-**Commit:** 9aadada
-**Branch:** main
+This guide describes the V2 runtime architecture.
 
 ## OVERVIEW
 ZServer is a distributed map tile server based on the Orleans Actor model, implementing OGC WMS and WMTS protocols. Each map tile maps to an Actor, enabling lock-free concurrent updates and horizontal scaling.
@@ -11,9 +9,9 @@ ZServer is a distributed map tile server based on the Orleans Actor model, imple
 ```
 zserver/
 ├── src/
-│   ├── ZMap/                  # Core mapping library (204 .cs) — layers, OGC, rendering pipeline
+│   ├── ZMap/                  # Core models, protocol types, sources and rendering contracts
 │   ├── ZServer.API/           # ASP.NET Core host (25 .cs) — controllers, middleware, auth
-│   ├── ZServer/               # Server config + stores (24 .cs) — layer/source/gridset loading
+│   ├── ZServer/               # Configuration, runtime snapshots and rendering services
 │   ├── ZServer.Interfaces/    # Orleans grain contracts (11 .cs) — IWMSGrain, IWMTSGrain, IXyzGrain
 │   ├── ZServer.Grains/        # Orleans grain implementations (5 .cs)
 │   ├── ZServer.Silo/          # Silo configuration extension (1 .cs)
@@ -37,26 +35,25 @@ zserver/
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
-| Add a new OGC operation | `src/ZMap/Ogc/` + `src/ZServer.Interfaces/` | Protocol logic in ZMap, grain contracts in Interfaces |
-| Add a new data source | `src/ZMap.Source/` + `src/ZMap.Source.*/` | Implement IVectorSource or IRasterSource |
-| Add a rendering style | `src/ZMap/Style/` + `src/ZMap/Renderer/` | Style→Visitor→Renderer pipeline |
+| Add a new OGC operation | `src/ZServer/Runtime/` + `src/ZServer.Interfaces/` | Runtime protocol services and grain contracts |
+| Add a new data source | `src/ZMap/Source/` + `src/ZMap.Source.*/` | Implement ISourceProvider and the appropriate Reader |
+| Add a rendering style | `src/ZMap/Style/` + `src/ZMap.Renderer.SkiaSharp/` | Symbolizers and backend drawing |
 | Change API endpoints | `src/ZServer.API/Controllers/` | WMS, WMTS, XYZ, Tools controllers |
 | Configure Orleans clustering | `src/ZServer.Silo/OrleansExtensions.cs` | Silo+client registration |
 | Add authentication | `src/ZServer.API/JwtBearerAuthenticationExtensions.cs` | JWT + scope-based auth |
-| Modify config loading | `src/ZServer/Store/` | LayerStore, SourceStore, GridSetStore, StyleGroupStore |
+| Modify config loading | `src/ZServer/Model/` + `src/ZServer/Store/` | Configuration model, source catalog, grid sets and style rules |
 
 ## CODE MAP
 | Symbol | Type | Location | Role |
 |--------|------|----------|------|
-| `Layer` | Class | `src/ZMap/Layer.cs` | Base layer type (RasterLayer, VectorLayer, TiledLayer) |
-| `Map` | Class | `src/ZMap/Map.cs` | Map definition — layers, SRS, bounds |
+| `RuntimeLayer` | Class | `src/ZMap/Runtime/` | Immutable published layer |
+| `RuntimeSnapshot` | Class | `src/ZServer/Runtime/` | Published runtime configuration and resource lifetime |
 | `IWMSGrain` | Interface | `src/ZServer.Interfaces/WMS/` | WMS grain contract (GetCapabilities, GetMap, GetFeatureInfo) |
 | `IWMTSGrain` | Interface | `src/ZServer.Interfaces/WMTS/` | WMTS grain contract |
 | `WMSGrain` | Class | `src/ZServer.Grains/WMS/` | WMS Orleans grain impl |
-| `IRenderer` | Interface | `src/ZMap/Renderer/` | Rendering pipeline entry |
-| `IVectorSource` | Interface | `src/ZMap/Source/` | Vector data source contract |
-| `IRasterSource` | Interface | `src/ZMap/Source/` | Raster data source contract |
-| `ILayerQueryService` | Interface | `src/ZMap/` | Layer metadata query |
+| `RenderService` | Class | `src/ZServer/Rendering/` | Request rendering pipeline |
+| `ISourceProvider` | Interface | `src/ZMap/Source/` | Discovers sources and opens Readers |
+| `RuntimeLayerQueryService` | Class | `src/ZServer/Runtime/` | Published layer selection and authorization |
 | `Feature` | Class | `src/ZMap/Feature.cs` | GeoJSON Feature wrapper |
 | `CSharpDynamicCompiler` | Class | `src/ZMap.DynamicCompiler/` | Runtime C# expression compilation |
 

@@ -1,5 +1,7 @@
 # ZServer — 分布式地图瓦片服务器
 
+> 本文中的架构图包含旧版组件；V2 现行架构和迁移要求见 [V2 升级与运维指南](V2升级与运维指南.md)。
+
 [![Docker Image CI](https://github.com/zmaplab/zserver/actions/workflows/docker-image.yml/badge.svg)](https://github.com/zmaplab/zserver/actions/workflows/docker-image.yml)
 [![GitHub](https://img.shields.io/badge/GitHub-zmaplab/zserver-181717?logo=github)](https://github.com/zmaplab/zserver)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/zmaplab/zserver/blob/main/LICENSE.txt)

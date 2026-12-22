@@ -1,5 +1,7 @@
 # Detailed Design
 
+> This document describes legacy architecture and interfaces. See the [V2 migration guide](../V2升级与运维指南.md) for the current architecture and upgrade requirements.
+
 **Project**: ZServer - Distributed Map Tile Server
 **Author**: Lewis Zou
 **Date**: 2026-07-27
