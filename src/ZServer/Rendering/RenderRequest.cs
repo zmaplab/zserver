@@ -46,6 +46,16 @@ public static class RenderRequestValidator
             throw new ArgumentOutOfRangeException(nameof(request.Viewport), "Render size is outside limits.");
         }
 
+        var extent = request.Viewport.Extent;
+        if (extent == null || extent.IsNull ||
+            !double.IsFinite(extent.MinX) || !double.IsFinite(extent.MinY) ||
+            !double.IsFinite(extent.MaxX) || !double.IsFinite(extent.MaxY) ||
+            !double.IsFinite(extent.Width) || !double.IsFinite(extent.Height) ||
+            extent.Width <= 0 || extent.Height <= 0)
+        {
+            throw new ArgumentException("Render extent must be finite and non-empty.", nameof(request.Viewport));
+        }
+
         if (!double.IsFinite(request.PixelRatio) || request.PixelRatio <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(request.PixelRatio));

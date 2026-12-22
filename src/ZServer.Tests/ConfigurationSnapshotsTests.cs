@@ -3,271 +3,247 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
-using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using ZMap;
-using ZMap.Ogc;
 using ZMap.Infrastructure;
+using ZMap.Model;
 using ZMap.DynamicCompiler;
 using ZMap.Source.Postgre;
+using ZMap.Source.CloudOptimizedGeoTIFF;
 using ZMap.Source;
-using ZMap.Store;
-using ZMap.TileGrid;
+using ZMap.Source.Providers;
 using ZServer.Store;
+using ZServer.Runtime;
+using ZServer.Model;
+using ZServer.Secrets;
 
 namespace ZServer.Tests;
 
 public class ConfigurationSnapshotsTests
 {
-    [Fact]
-    public void ProductionManagerResolvesWithHttpClientFactory()
-    {
-        var services = new ServiceCollection();
-        services.AddHttpClient();
-        services.AddSingleton<ConfigurationSnapshots>();
-        using var container = services.BuildServiceProvider();
-        var manager = container.GetRequiredService<ConfigurationSnapshots>();
-        Assert.Throws<InvalidOperationException>(() => manager.Acquire());
-    }
-
-    [Fact]
-    public async Task PublicationRetainsOldScopeUntilLastLease()
-    {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        await snapshots.PublishAsync([new JObject()]);
-        using var old = snapshots.Acquire();
-        var oldGrid = created[0];
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reader = Task.Run(async () =>
-        {
-            using var lease = snapshots.Acquire();
-            entered.SetResult();
-            await release.Task;
-            Assert.Same(oldGrid, lease.GridSets);
-            Assert.False(oldGrid.Disposed);
-        });
-        await entered.Task;
-        await snapshots.PublishAsync([new JObject()]);
-        using (var current = snapshots.Acquire())
-        {
-            Assert.NotEqual(old.Version, current.Version);
-            Assert.Same(created[1], current.GridSets);
-        }
-        old.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => old.GridSets);
-        Assert.False(oldGrid.Disposed);
-        release.SetResult();
-        await reader;
-        Assert.True(oldGrid.Disposed);
-    }
-
-    [Fact]
-    public async Task InvalidCandidateIsDisposedAndOldVersionSurvives()
-    {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        Assert.Throws<InvalidOperationException>(() => snapshots.Acquire());
-        await snapshots.PublishAsync([new JObject()]);
-        using var old = snapshots.Acquire();
-        var invalid = JObject.Parse("""{"layers":{"broken":{"source":"missing"}}}""");
-        await Assert.ThrowsAsync<ArgumentException>(() => snapshots.PublishAsync([invalid]));
-        using var current = snapshots.Acquire();
-        Assert.Equal(old.Version, current.Version);
-        Assert.True(created[1].Disposed);
-        Assert.False(created[0].Disposed);
-    }
-
-    [Fact]
-    public async Task CancelledCandidateIsDisposedAndDoesNotPublish()
-    {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        await snapshots.PublishAsync([new JObject()]);
-        using var old = snapshots.Acquire();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        TrackingGrid.BlockNext = async () => { entered.SetResult(); await release.Task; };
-        using var cancellation = new CancellationTokenSource();
-        var publishing = snapshots.PublishAsync([new JObject()], cancellation.Token);
-        await entered.Task;
-        cancellation.Cancel();
-        release.SetResult();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publishing);
-        using var current = snapshots.Acquire();
-        Assert.Equal(old.Version, current.Version);
-        Assert.True(created[1].Disposed);
-    }
-
-    [Fact]
-    public async Task CancelledRequestReleasesItsPinnedVersion()
-    {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        await snapshots.PublishAsync([new JObject()]);
-        using var cancellation = new CancellationTokenSource();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var request = Task.Run(async () =>
-        {
-            using var lease = snapshots.Acquire();
-            entered.SetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellation.Token);
-        });
-        await entered.Task;
-        await snapshots.PublishAsync([new JObject()]);
-        Assert.False(created[0].Disposed);
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
-        Assert.True(created[0].Disposed);
-    }
-
+    /// <summary>首版构建失败后相同配置可重试，成功后相同指纹不会再次构建。</summary>
     [Fact]
     public async Task FailedFirstPublicationRetriesSameConfiguration()
     {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        var refresher = new RefreshConfigService(services);
+        var attempts = 0;
+        var snapshots = new RuntimeSnapshots(async (_, version, cancellationToken) =>
+        {
+            attempts++;
+            if (attempts == 1)
+                throw new InvalidOperationException("Simulated initial build failure.");
+            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver());
+            var model = await store.BuildAsync([new JObject()], cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
+        var registrations = new ServiceCollection();
+        registrations.AddSingleton(snapshots);
+        using var services = registrations.BuildServiceProvider();
+        var refresher = new RefreshConfigService(services, "unconfigured-sld");
         var provider = new RepeatedProvider();
-        TrackingGrid.FailNext = true;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             refresher.RefreshAsync(provider, NullLogger.Instance));
         Assert.Throws<InvalidOperationException>(() => snapshots.Acquire());
-        Assert.True(created[0].Disposed);
         await refresher.RefreshAsync(provider, NullLogger.Instance);
         using var first = snapshots.Acquire();
         await refresher.RefreshAsync(provider, NullLogger.Instance);
         using var second = snapshots.Acquire();
-        Assert.Equal(first.Version, second.Version);
-        Assert.Equal(2, created.Count);
+        Assert.Same(first.Snapshot, second.Snapshot);
+        Assert.Equal(2, attempts);
     }
 
-    [Fact]
-    public async Task InFlightQueryUsesItsOriginalLayerAndSource()
-    {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        await snapshots.PublishAsync([LayerConfiguration("old_data")]);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reader = Task.Run(async () =>
-        {
-            using var lease = snapshots.Acquire();
-            entered.SetResult();
-            await release.Task;
-            var layers = await lease.LayerQuery.GetLayersAsync([new LayerQuery(null, "roads", null)], new AllowAllPermissionService(), "old");
-            var layer = Assert.Single(layers.Layers);
-            try { Assert.Equal("old_data", Assert.IsType<PostgreSource>(layer.Source).Table); }
-            finally { layer.Source.Dispose(); }
-        });
-        await entered.Task;
-        await snapshots.PublishAsync([LayerConfiguration("new_data")]);
-        using (var lease = snapshots.Acquire())
-        {
-            var layers = await lease.LayerQuery.GetLayersAsync([new LayerQuery(null, "roads", null)], new AllowAllPermissionService(), "new");
-            var layer = Assert.Single(layers.Layers);
-            try { Assert.Equal("new_data", Assert.IsType<PostgreSource>(layer.Source).Table); }
-            finally { layer.Source.Dispose(); }
-        }
-        release.SetResult();
-        await reader;
-    }
-
-    [Fact]
-    public async Task DuplicateLayerNameAcrossGroupsRejectsCandidate()
-    {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        await snapshots.PublishAsync([LayerConfiguration("old_data")]);
-        using var old = snapshots.Acquire();
-        var first = LayerConfiguration("new_data");
-        first["resourceGroups"] = JObject.Parse("""{"a":{},"b":{}}""");
-        first["layers"]["roads"]["resourceGroup"] = "a";
-        var duplicate = JObject.Parse("""{"layers":{"roads":{"resourceGroup":"b","source":"source"}}}""");
-        await Assert.ThrowsAsync<ArgumentException>(() => snapshots.PublishAsync([first, duplicate]));
-        using var current = snapshots.Acquire();
-        Assert.Equal(old.Version, current.Version);
-        Assert.True(created[1].Disposed);
-    }
-
-    /// <summary>可解析的旧版跨组和无组引用保留成员自身归属，不代表请求已经通过授权。</summary>
-    [Fact]
-    public async Task LegacyGroupReferencesPreserveMemberOwnership()
-    {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        await snapshots.PublishAsync([LegacyGroupConfiguration()]);
-        using var lease = snapshots.Acquire();
-        var group = await lease.Services.GetRequiredService<ILayerGroupStore>().FindAsync("owner", "composite");
-        Assert.NotNull(group);
-        try
-        {
-            Assert.Equal("owner", group.ResourceGroup.Name);
-            Assert.Collection(group.Layers,
-                layer => { Assert.Equal("foreign", layer.Name); Assert.Equal("other", layer.ResourceGroup.Name); Assert.Equal("other-id", layer.ResourceId); },
-                layer => { Assert.Equal("foreign", layer.Name); Assert.Equal("other", layer.ResourceGroup.Name); Assert.Equal("other-id", layer.ResourceId); },
-                layer => { Assert.Equal("free", layer.Name); Assert.Null(layer.ResourceGroup); Assert.Equal("free", layer.ResourceId); },
-                layer => { Assert.Equal("local", layer.Name); Assert.Equal("owner", layer.ResourceGroup.Name); Assert.Equal("owner-id", layer.ResourceId); });
-        }
-        finally
-        {
-            foreach (var layer in group.Layers)
-                layer.Source.Dispose();
-        }
-    }
-
-    /// <summary>错误限定组或不存在的成员使候选失败，并保留先前健康版本。</summary>
+    /// <summary>运行时候选构建失败时不发布快照，并允许重试相同配置。</summary>
     [Theory]
-    [InlineData("other:local")]
-    [InlineData("owner:free")]
-    [InlineData("missing")]
-    [InlineData("unknown:foreign")]
-    public async Task InvalidLegacyGroupReferenceRejectsCandidate(string reference)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RuntimeValidationFailureAllowsRetry(bool invalidOperation)
     {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        await snapshots.PublishAsync([LegacyGroupConfiguration()]);
-        using var old = snapshots.Acquire();
-        var candidate = LegacyGroupConfiguration();
-        candidate["layerGroups"]["composite"]["layers"] = new JArray(reference);
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => snapshots.PublishAsync([candidate]));
-        Assert.Contains(reference, error.Message);
-        using var current = snapshots.Acquire();
-        Assert.Equal(old.Version, current.Version);
-        Assert.True(created[1].Disposed);
+        var attempts = 0;
+        var runtime = new RuntimeSnapshots((_, _, _) =>
+        {
+            attempts++;
+            Exception error = invalidOperation
+                ? new InvalidOperationException("Runtime candidate failed.")
+                : new ModelValidationException("layers.roads.source", "invalid", "Invalid source.");
+            return Task.FromException<RuntimeSnapshot>(error);
+        });
+        var registrations = new ServiceCollection();
+        registrations.AddSingleton(runtime);
+        using var services = registrations.BuildServiceProvider();
+        var refresher = new RefreshConfigService(services, "unconfigured-sld");
+        var provider = new RepeatedProvider();
+
+        for (var i = 0; i < 2; i++)
+        {
+            if (invalidOperation)
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    refresher.RefreshAsync(provider, NullLogger.Instance));
+            }
+            else
+            {
+                var error = await Assert.ThrowsAsync<ModelValidationException>(() =>
+                    refresher.RefreshAsync(provider, NullLogger.Instance));
+                Assert.Equal("layers.roads.source", error.Path);
+            }
+        }
+
+        Assert.Throws<InvalidOperationException>(() => runtime.Acquire());
+        Assert.Equal(2, attempts);
     }
 
-    private static JObject LegacyGroupConfiguration()
+    /// <summary>已发布 V2 版本在新候选被拒绝后保持可用，已发布指纹不被失败候选覆盖。</summary>
+    [Fact]
+    public async Task RejectedRefreshRetainsPublishedRuntimeAndFingerprint()
     {
-        var configuration = LayerConfiguration("roads");
-        configuration["resourceGroups"] = JObject.Parse("""{"owner":{"id":"owner-id"},"other":{"id":"other-id"}}""");
-        configuration["layers"] = JObject.Parse("""
+        var attempts = 0;
+        var runtime = new RuntimeSnapshots(async (_, version, cancellationToken) =>
+        {
+            attempts++;
+            if (attempts > 1)
+                throw new ModelValidationException("layers.roads.source", "invalid", "Invalid source.");
+
+            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver());
+            var model = await store.BuildAsync([new JObject()], cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
+        var registrations = new ServiceCollection();
+        registrations.AddSingleton(runtime);
+        using var services = registrations.BuildServiceProvider();
+        var refresher = new RefreshConfigService(services, "unconfigured-sld");
+        var provider = new MutableProvider();
+        await refresher.RefreshAsync(provider, NullLogger.Instance);
+        using var original = runtime.Acquire();
+
+        provider.Revision = 2;
+        await Assert.ThrowsAsync<ModelValidationException>(() => refresher.RefreshAsync(provider, NullLogger.Instance));
+        using (var retained = runtime.Acquire())
+            Assert.Same(original.Snapshot, retained.Snapshot);
+
+        provider.Revision = 1;
+        await refresher.RefreshAsync(provider, NullLogger.Instance);
+        Assert.Equal(2, attempts);
+        provider.Revision = 2;
+        await Assert.ThrowsAsync<ModelValidationException>(() => refresher.RefreshAsync(provider, NullLogger.Instance));
+        Assert.Equal(3, attempts);
+        using var current = runtime.Acquire();
+        Assert.Same(original.Snapshot, current.Snapshot);
+    }
+
+    /// <summary>构建结束前取消刷新时保留已发布版本，并允许使用相同配置重新发布。</summary>
+    [Fact]
+    public async Task CancelledRefreshRetainsRuntimeAndCanRetry()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var runtime = new RuntimeSnapshots(async (_, version, _) =>
+        {
+            attempts++;
+            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver());
+            var model = await store.BuildAsync([new JObject()]);
+            var candidate = new RuntimeSnapshotBuilder().Build(model, version);
+            if (attempts == 2)
             {
-              "local":{"resourceGroup":"owner","source":"source"},
-              "foreign":{"resourceGroup":"other","source":"source"},
-              "free":{"source":"source"}
+                entered.SetResult();
+                await finish.Task;
             }
-            """);
-        configuration["layerGroups"] = JObject.Parse("""
-            {"composite":{"resourceGroup":"owner","layers":["other:foreign","foreign","free","owner:local"]}}
-            """);
-        return configuration;
+            return candidate;
+        });
+        var registrations = new ServiceCollection();
+        registrations.AddSingleton(runtime);
+        using var services = registrations.BuildServiceProvider();
+        var refresher = new RefreshConfigService(services, "unconfigured-sld");
+        var provider = new MutableProvider();
+        await refresher.RefreshAsync(provider, NullLogger.Instance);
+        using var original = runtime.Acquire();
+
+        provider.Revision = 2;
+        using var cancellation = new CancellationTokenSource();
+        var refresh = refresher.RefreshAsync(provider, NullLogger.Instance, cancellation.Token);
+        await entered.Task;
+        cancellation.Cancel();
+        finish.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh);
+        using (var retained = runtime.Acquire())
+            Assert.Same(original.Snapshot, retained.Snapshot);
+
+        await refresher.RefreshAsync(provider, NullLogger.Instance);
+        using var current = runtime.Acquire();
+        Assert.NotSame(original.Snapshot, current.Snapshot);
+        Assert.Equal(3, attempts);
+    }
+
+    /// <summary>运行时快照被独立发布后，即使配置指纹未变也必须重新发布。</summary>
+    [Fact]
+    public async Task IndependentPublicationInvalidatesRefreshFingerprint()
+    {
+        var builds = 0;
+        var runtime = new RuntimeSnapshots(async (_, version, token) =>
+        {
+            builds++;
+            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver());
+            var model = await store.BuildAsync([new JObject()], token);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
+        var registrations = new ServiceCollection();
+        registrations.AddSingleton(runtime);
+        using var services = registrations.BuildServiceProvider();
+        var refresher = new RefreshConfigService(services, "unconfigured-sld");
+        var provider = new MutableProvider();
+        await refresher.RefreshAsync(provider, NullLogger.Instance);
+        await runtime.PublishAsync([]);
+        using var independentRuntime = runtime.Acquire();
+
+        await refresher.RefreshAsync(provider, NullLogger.Instance);
+        using var restoredRuntime = runtime.Acquire();
+        Assert.NotSame(independentRuntime.Snapshot, restoredRuntime.Snapshot);
+        Assert.Equal(3, builds);
+    }
+
+    /// <summary>被并发发布超越的刷新不得记录其指纹，后续相同配置仍会重试。</summary>
+    [Fact]
+    public async Task SupersededRefreshDoesNotClaimPublishedFingerprint()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var builds = 0;
+        var runtime = new RuntimeSnapshots(async (_, version, token) =>
+        {
+            var attempt = Interlocked.Increment(ref builds);
+            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver());
+            var model = await store.BuildAsync([new JObject()], token);
+            var candidate = new RuntimeSnapshotBuilder().Build(model, version);
+            if (attempt == 2)
+            {
+                entered.SetResult();
+                await finish.Task;
+            }
+            return candidate;
+        });
+        var registrations = new ServiceCollection();
+        registrations.AddSingleton(runtime);
+        using var services = registrations.BuildServiceProvider();
+        var refresher = new RefreshConfigService(services, "unconfigured-sld");
+        var provider = new MutableProvider();
+        await refresher.RefreshAsync(provider, NullLogger.Instance);
+        provider.Revision = 2;
+        var refresh = refresher.RefreshAsync(provider, NullLogger.Instance);
+        await entered.Task;
+        await runtime.PublishAsync([]);
+        using var independent = runtime.Acquire();
+        finish.SetResult();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => refresh);
+        using (var retained = runtime.Acquire())
+            Assert.Same(independent.Snapshot, retained.Snapshot);
+        await refresher.RefreshAsync(provider, NullLogger.Instance);
+        using var current = runtime.Acquire();
+        Assert.NotSame(independent.Snapshot, current.Snapshot);
+        Assert.Equal(4, builds);
     }
 
     [Fact]
@@ -286,24 +262,31 @@ public class ConfigurationSnapshotsTests
                                   "</UserStyle></NamedLayer></StyledLayerDescriptor>";
             await File.WriteAllTextAsync(file, prefix + "#ff0000" + suffix);
             var services = new ServiceCollection();
-            services.AddSingleton(provider => new ConfigurationSnapshots(provider, () => new GridSetStore(),
-                () => new SldStore(directory)));
+            var captured = new List<string>();
+            services.AddSingleton(new RuntimeSnapshots(async (configurations, version, files, cancellationToken) =>
+            {
+                captured.Add(System.Text.Encoding.UTF8.GetString(files["style.sld"]));
+                var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver());
+                var model = await store.BuildAsync(configurations, cancellationToken, files);
+                return new RuntimeSnapshotBuilder().Build(model, version);
+            }));
             using var container = services.BuildServiceProvider();
-            var snapshots = container.GetRequiredService<ConfigurationSnapshots>();
-            var refresh = new RefreshConfigService(container);
+            var snapshots = container.GetRequiredService<RuntimeSnapshots>();
+            var refresh = new RefreshConfigService(container, directory);
             var provider = new RepeatedProvider();
             await refresh.RefreshAsync(provider, NullLogger.Instance);
             using var old = snapshots.Acquire();
             await File.WriteAllTextAsync(file, prefix + "#00ff00" + suffix);
             await refresh.RefreshAsync(provider, NullLogger.Instance);
             using var current = snapshots.Acquire();
-            Assert.NotEqual(old.Version, current.Version);
-            var oldPath = Utility.GetWmtsPath("roads", null, "image/png", "EPSG:4326", "0", 0, 0, false, null, old.Version);
-            var newPath = Utility.GetWmtsPath("roads", null, "image/png", "EPSG:4326", "0", 0, 0, false, null, current.Version);
+            Assert.NotEqual(old.Snapshot.Version, current.Snapshot.Version);
+            var oldPath = Utility.GetWmtsPath("roads", null, "image/png", "EPSG:4326", "0", 0, 0, false, null, old.Snapshot.TileCacheVersion);
+            var newPath = Utility.GetWmtsPath("roads", null, "image/png", "EPSG:4326", "0", 0, 0, false, null, current.Snapshot.TileCacheVersion);
             Assert.NotEqual(oldPath.FullPath, newPath.FullPath);
             await refresh.RefreshAsync(provider, NullLogger.Instance);
             using var unchanged = snapshots.Acquire();
-            Assert.Equal(current.Version, unchanged.Version);
+            Assert.Equal(current.Snapshot.Version, unchanged.Snapshot.Version);
+            Assert.Equal(new[] { prefix + "#ff0000" + suffix, prefix + "#00ff00" + suffix }, captured);
         }
         finally
         {
@@ -312,27 +295,17 @@ public class ConfigurationSnapshotsTests
     }
 
     [Fact]
-    public async Task DisposalFailureDoesNotReportSuccessfulSwapAsFailed()
-    {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
-        await snapshots.PublishAsync([new JObject()]);
-        using var old = snapshots.Acquire();
-        created[0].ThrowOnDispose = true;
-        old.Dispose();
-        await snapshots.PublishAsync([new JObject()]);
-        using var current = snapshots.Acquire();
-        Assert.NotEqual(old.Version, current.Version);
-        Assert.True(created[0].Disposed);
-    }
-
-    [Fact]
     public async Task MissingCogDoesNotReplaceHealthySnapshot()
     {
-        var created = new List<TrackingGrid>();
-        using var services = CreateServices(created);
-        var snapshots = services.GetRequiredService<ConfigurationSnapshots>();
+        var created = new List<CogSourceProvider>();
+        using var snapshots = new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+        {
+            var provider = new CogSourceProvider();
+            created.Add(provider);
+            var store = new ConfigurationModelStore([provider], new EnvironmentSecretResolver());
+            var model = await store.BuildAsync(configurations, cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
         await snapshots.PublishAsync([new JObject()]);
         using var old = snapshots.Acquire();
         var file = Path.Combine(Directory.GetCurrentDirectory(), "missing-" + Guid.NewGuid().ToString("N") + ".tif");
@@ -345,48 +318,42 @@ public class ConfigurationSnapshotsTests
                     ["provider"] = "ZMap.Source.CloudOptimizedGeoTIFF.COGGeoTiffSource, ZMap.Source.CloudOptimizedGeoTIFF",
                     ["file"] = file
                 }
-            }
+            },
+            ["layers"] = new JObject { ["missing"] = new JObject { ["source"] = "missing" } }
         };
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => snapshots.PublishAsync([candidate]));
-        Assert.Contains("sources.missing", error.Message);
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() => snapshots.PublishAsync([candidate]));
+        Assert.StartsWith("sources.missing", error.Path);
         using var current = snapshots.Acquire();
-        Assert.Equal(old.Version, current.Version);
-        Assert.True(created[1].Disposed);
+        Assert.Same(old.Snapshot, current.Snapshot);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => created[1].OpenAsync(
+            new FileSourceDefinition { Id = "missing" }, new SourceInfo(), null, CancellationToken.None));
     }
 
     [Fact]
     public async Task UnreachableDatabaseRejectsCandidateAndKeepsOldVersion()
     {
-        var services = new ServiceCollection();
-        services.AddSingleton(provider => new ConfigurationSnapshots(provider, () => new GridSetStore(),
-            () => new SldStore("unconfigured-sld")));
-        using var container = services.BuildServiceProvider();
-        var snapshots = container.GetRequiredService<ConfigurationSnapshots>();
+        var created = new List<PostgreSourceProvider>();
+        using var snapshots = CreatePostgreSnapshots(created);
         await snapshots.PublishAsync([new JObject()]);
         using var old = snapshots.Acquire();
         var configuration = LayerConfiguration("roads");
+        configuration["connectionProfiles"]["shared"]["passwordSecretRef"] = "test";
         configuration["connectionProfiles"]["shared"]["host"] = "127.0.0.1";
         configuration["connectionProfiles"]["shared"]["port"] = 1;
         configuration["connectionProfiles"]["shared"]["connectionTimeout"] = 1;
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => snapshots.PublishAsync([configuration]));
-        Assert.Contains("layers.roads.source", error.Message);
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() => snapshots.PublishAsync([configuration]));
+        Assert.StartsWith("sources.source", error.Path);
         using var current = snapshots.Acquire();
-        Assert.Equal(old.Version, current.Version);
+        Assert.Same(old.Snapshot, current.Snapshot);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => created[1].OpenAsync(
+            new DatabaseSourceDefinition { Id = "source" }, new SourceInfo(), null, CancellationToken.None));
     }
 
     [Fact]
     public async Task CancellingDatabaseHandshakeDiscardsCandidate()
     {
-        var created = new List<TrackingGrid>();
-        var services = new ServiceCollection();
-        services.AddSingleton(provider => new ConfigurationSnapshots(provider, () =>
-        {
-            var grid = new TrackingGrid();
-            created.Add(grid);
-            return grid;
-        }, () => new SldStore("unconfigured-sld")));
-        using var container = services.BuildServiceProvider();
-        var snapshots = container.GetRequiredService<ConfigurationSnapshots>();
+        var created = new List<PostgreSourceProvider>();
+        using var snapshots = CreatePostgreSnapshots(created);
         await snapshots.PublishAsync([new JObject()]);
         using var old = snapshots.Acquire();
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -394,6 +361,7 @@ public class ConfigurationSnapshotsTests
         try
         {
             var configuration = LayerConfiguration("roads");
+            configuration["connectionProfiles"]["shared"]["passwordSecretRef"] = "test";
             configuration["connectionProfiles"]["shared"]["host"] = "127.0.0.1";
             configuration["connectionProfiles"]["shared"]["port"] = ((IPEndPoint)listener.LocalEndpoint).Port;
             using var cancellation = new CancellationTokenSource();
@@ -402,82 +370,13 @@ public class ConfigurationSnapshotsTests
             cancellation.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publishing);
             using var current = snapshots.Acquire();
-            Assert.Equal(old.Version, current.Version);
-            Assert.True(created[1].Disposed);
+            Assert.Same(old.Snapshot, current.Snapshot);
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => created[1].OpenAsync(
+                new DatabaseSourceDefinition { Id = "source" }, new SourceInfo(), null, CancellationToken.None));
         }
         finally
         {
             listener.Stop();
-        }
-    }
-
-    [Fact]
-    public async Task DatasetsOnOneConnectionAreValidatedInOneBatch()
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton(provider => new ConfigurationSnapshots(provider, () => new GridSetStore(),
-            () => new SldStore("unconfigured-sld")));
-        using var container = services.BuildServiceProvider();
-        var snapshots = container.GetRequiredService<ConfigurationSnapshots>();
-        var provider = typeof(BatchProbeSource).AssemblyQualifiedName;
-        var configuration = new JObject
-        {
-            ["sources"] = new JObject
-            {
-                ["one"] = new JObject { ["provider"] = provider, ["connectionString"] = "shared" },
-                ["two"] = new JObject { ["provider"] = provider, ["connectionString"] = "shared" }
-            },
-            ["layers"] = new JObject
-            {
-                ["first"] = new JObject { ["source"] = "one" },
-                ["second"] = new JObject { ["source"] = "two" }
-            }
-        };
-        BatchProbeSource.BatchSizes.Clear();
-        BatchProbeSource.FailSecond = false;
-        try
-        {
-            await snapshots.PublishAsync([configuration]);
-            Assert.Equal([2], BatchProbeSource.BatchSizes);
-            using var old = snapshots.Acquire();
-            BatchProbeSource.FailSecond = true;
-            var error = await Assert.ThrowsAsync<ArgumentException>(() => snapshots.PublishAsync([configuration]));
-            Assert.Contains($"layers.{BatchProbeSource.FailedLayer}.source.Geometry", error.Message);
-            using var current = snapshots.Acquire();
-            Assert.Equal(old.Version, current.Version);
-            Assert.Equal([2, 2], BatchProbeSource.BatchSizes);
-        }
-        finally
-        {
-            BatchProbeSource.FailSecond = false;
-            BatchProbeSource.BatchSizes.Clear();
-        }
-    }
-
-    // 可控数据源用于观察候选装配的实际批次和失败项映射，不连接外部数据库。
-    private sealed class BatchProbeSource(string connectionString) : SpatialDatabaseSource(connectionString)
-    {
-        internal static readonly List<int> BatchSizes = [];
-        internal static bool FailSecond;
-        internal static string FailedLayer;
-        public override Envelope Envelope => null;
-        public override ISource Clone() => (ISource)MemberwiseClone();
-        public override void Dispose() { }
-        public override async IAsyncEnumerable<Feature> GetFeaturesAsync(Envelope extent, string fitler,
-            [EnumeratorCancellation] CancellationToken cancellationToken = default)
-        {
-            await Task.CompletedTask;
-            yield break;
-        }
-        public override Task LoadBatchAsync(IReadOnlyList<SpatialDatabaseSource> sources, CancellationToken cancellationToken)
-        {
-            BatchSizes.Add(sources.Count);
-            if (FailSecond)
-            {
-                FailedLayer = sources[1].Key;
-                throw new DatasetValidationException(1, "Geometry", "Simulated missing geometry.");
-            }
-            return Task.CompletedTask;
         }
     }
 
@@ -494,7 +393,7 @@ public class ConfigurationSnapshotsTests
             using (var invalidHost = CreateHost(directory))
             {
                 await Assert.ThrowsAnyAsync<Exception>(() => invalidHost.StartAsync());
-                var manager = invalidHost.Services.GetRequiredService<ConfigurationSnapshots>();
+                var manager = invalidHost.Services.GetRequiredService<RuntimeSnapshots>();
                 Assert.Throws<InvalidOperationException>(() => manager.Acquire());
             }
             await File.WriteAllTextAsync(path,
@@ -504,14 +403,14 @@ public class ConfigurationSnapshotsTests
                 "</Stroke></LineSymbolizer></Rule></FeatureTypeStyle></UserStyle></NamedLayer></StyledLayerDescriptor>");
             using var host = CreateHost(directory);
             await host.StartAsync();
-            var snapshots = host.Services.GetRequiredService<ConfigurationSnapshots>();
+            var snapshots = host.Services.GetRequiredService<RuntimeSnapshots>();
             using var old = snapshots.Acquire();
             await File.WriteAllTextAsync(path, "<not-valid");
             var refresher = host.Services.GetRequiredService<RefreshConfigService>();
             await Assert.ThrowsAnyAsync<Exception>(() =>
                 refresher.RefreshAsync(host.Services.GetRequiredService<IJsonStoreProvider>(), NullLogger.Instance));
             using var current = snapshots.Acquire();
-            Assert.Equal(old.Version, current.Version);
+            Assert.Equal(old.Snapshot.Version, current.Snapshot.Version);
             await host.StopAsync();
         }
         finally
@@ -525,9 +424,13 @@ public class ConfigurationSnapshotsTests
         {
             services.AddLogging();
             services.AddSingleton<IJsonStoreProvider, RepeatedProvider>();
-            services.AddSingleton(provider => new ConfigurationSnapshots(provider, () => new GridSetStore(),
-                () => new SldStore(sldDirectory)));
-            services.AddSingleton<RefreshConfigService>();
+            services.AddSingleton(new RuntimeSnapshots(async (configurations, version, files, cancellationToken) =>
+            {
+                var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver());
+                var model = await store.BuildAsync(configurations, cancellationToken, files);
+                return new RuntimeSnapshotBuilder().Build(model, version);
+            }));
+            services.AddSingleton(provider => new RefreshConfigService(provider, sldDirectory));
             services.AddHostedService(provider => provider.GetRequiredService<RefreshConfigService>());
         }).Build();
 
@@ -539,60 +442,39 @@ public class ConfigurationSnapshotsTests
     }
     """);
 
+    private static RuntimeSnapshots CreatePostgreSnapshots(List<PostgreSourceProvider> created) =>
+        new(async (configurations, version, cancellationToken) =>
+        {
+            var provider = new PostgreSourceProvider();
+            created.Add(provider);
+            var store = new ConfigurationModelStore([provider], new FixedSecretResolver());
+            var model = await store.BuildAsync(configurations, cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
+
+    /// <summary>为离线测试提供模拟连接凭据。</summary>
+    private sealed class FixedSecretResolver : ISecretResolver
+    {
+        /// <inheritdoc />
+        public Task<string> ResolveAsync(string secretRef, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult("test");
+        }
+    }
+
     private sealed class RepeatedProvider : IJsonStoreProvider
     {
         public Task<List<JObject>> GetConfigurationAsync() => Task.FromResult(new List<JObject> { new() });
         public void Check() { }
     }
 
-    private static ServiceProvider CreateServices(List<TrackingGrid> created)
+    private sealed class MutableProvider : IJsonStoreProvider
     {
-        var services = new ServiceCollection();
-        services.AddScoped<IGridSetStore>(_ =>
-        {
-            var grid = new TrackingGrid();
-            created.Add(grid);
-            return grid;
-        });
-        services.AddScoped<ISourceStore, SourceStore>();
-        services.AddScoped<IStyleGroupStore, StyleGroupStore>();
-        services.AddScoped<ISldStore>(_ => new SldStore("unconfigured-sld"));
-        services.AddScoped<IResourceGroupStore, ResourceGroupStore>();
-        services.AddScoped<ILayerStore, LayerStore>();
-        services.AddScoped<ILayerGroupStore, LayerGroupStore>();
-        services.AddScoped<ILayerQueryService, LayerQueryService>();
-        services.AddSingleton(provider => new ConfigurationSnapshots(provider, () =>
-        {
-            var grid = new TrackingGrid();
-            created.Add(grid);
-            return grid;
-        }, () => new SldStore("unconfigured-sld"), (_, _) => Task.CompletedTask));
-        return services.BuildServiceProvider();
+        public int Revision { get; set; } = 1;
+        public Task<List<JObject>> GetConfigurationAsync() =>
+            Task.FromResult(new List<JObject> { new() { ["revision"] = Revision } });
+        public void Check() { }
     }
 
-    private sealed class TrackingGrid : IGridSetStore, IDisposable
-    {
-        public static Func<Task> BlockNext;
-        public static bool FailNext;
-        public bool Disposed { get; private set; }
-        public bool ThrowOnDispose { get; set; }
-        public async Task RefreshAsync(List<JObject> configurations)
-        {
-            if (FailNext)
-            {
-                FailNext = false;
-                throw new InvalidOperationException("Candidate build failed.");
-            }
-            var block = Interlocked.Exchange(ref BlockNext, null);
-            if (block != null) await block();
-        }
-        public Task<GridSet> FindAsync(string name) => Task.FromResult<GridSet>(null);
-        public Task<IReadOnlyList<GridSet>> GetAllAsync()
-            => Task.FromResult<IReadOnlyList<GridSet>>([]);
-        public void Dispose()
-        {
-            Disposed = true;
-            if (ThrowOnDispose) throw new InvalidOperationException("test disposal failure");
-        }
-    }
 }

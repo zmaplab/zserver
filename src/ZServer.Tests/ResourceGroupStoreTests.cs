@@ -1,71 +1,62 @@
-using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using ZServer.Store;
 using Xunit;
+using ZMap.Source.Providers;
+using ZServer.Model;
+using ZServer.Secrets;
 
 namespace ZServer.Tests;
 
-/// <summary>验证资源组配置加载和查询。</summary>
-public class ResourceGroupStoreTests : BaseTests, IAsyncLifetime
+/// <summary>验证旧 JSON 资源组经 V2 配置模型加载后的标识和描述。</summary>
+public class ResourceGroupStoreTests
 {
-    /// <summary>在每个测试前加载资源组配置。</summary>
-    /// <returns>配置加载任务。</returns>
-    public async Task InitializeAsync()
-    {
-        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
-        await GetScopedService<IResourceGroupStore>().RefreshAsync(new List<JObject> { configuration });
-    }
-
-    /// <summary>完成测试清理。</summary>
-    /// <returns>已完成的任务。</returns>
-    public Task DisposeAsync() => Task.CompletedTask;
-
+    /// <summary>资源组保留配置中的标识、名称及两条描述。</summary>
+    /// <returns>异步配置验证任务。</returns>
     [Fact]
     public async Task LoadFromJson()
     {
-        var json = JsonConvert.DeserializeObject(await File.ReadAllTextAsync("layers.json")) as JObject;
-        var store = new ResourceGroupStore();
-        await store.RefreshAsync(new List<JObject> { json });
-
-        var resourceGroup = await store.FindAsync("resourceGroup1");
-        Assert.NotNull(resourceGroup);
-        Assert.Equal("resourceGroup1", resourceGroup.Name);
-        Assert.Contains("This is my first resource group", resourceGroup.Description);
-
-        var resourceGroups = await store.GetAllAsync();
-        Assert.NotNull(resourceGroups);
-        Assert.Equal(2, resourceGroups.Count);
-        Assert.Equal("resourceGroup1", resourceGroups[0].Name);
-        Assert.Contains("This is my first resource group", resourceGroups[0].Description);
-        Assert.Equal("resourceGroup2", resourceGroups[1].Name);
-        Assert.Contains("This is my second resource group", resourceGroups[1].Description);
+        var model = await BuildModelAsync();
+        using var sources = model.Sources;
+        Assert.Equal(3, model.ResourceGroups.Count);
+        Assert.Equal("default", model.ResourceGroups["default"].Name);
+        Assert.Equal("resourceGroup1", model.ResourceGroups["resourceGroup1"].Name);
+        Assert.Contains("This is my first resource group", model.ResourceGroups["resourceGroup1"].Description);
+        Assert.Equal("resourceGroup2", model.ResourceGroups["resourceGroup2"].Name);
+        Assert.Contains("This is my second resource group", model.ResourceGroups["resourceGroup2"].Description);
     }
 
+    /// <summary>资源组按配置标识查找，未知标识不存在。</summary>
+    /// <returns>异步配置验证任务。</returns>
     [Fact]
     public async Task FindByName()
     {
-        var store = GetScopedService<IResourceGroupStore>();
-
-        var resourceGroup = await store.FindAsync("resourceGroup1");
-        Assert.NotNull(resourceGroup);
-        Assert.Equal("resourceGroup1", resourceGroup.Name);
-        Assert.Contains("This is my first resource group", resourceGroup.Description);
+        var model = await BuildModelAsync();
+        using var sources = model.Sources;
+        Assert.True(model.ResourceGroups.TryGetValue("resourceGroup1", out var group));
+        Assert.Equal("resourceGroup1", group.Id);
+        Assert.Contains("This is my first resource group", group.Description);
+        Assert.False(model.ResourceGroups.ContainsKey("missing"));
     }
 
+    /// <summary>资源组集合包含配置文件中的全部标识。</summary>
+    /// <returns>异步配置验证任务。</returns>
     [Fact]
     public async Task GetAll()
     {
-        var store = GetScopedService<IResourceGroupStore>();
+        var model = await BuildModelAsync();
+        using var sources = model.Sources;
+        Assert.Equal(3, model.ResourceGroups.Count);
+        Assert.Contains("default", model.ResourceGroups.Keys);
+        Assert.Contains("resourceGroup1", model.ResourceGroups.Keys);
+        Assert.Contains("resourceGroup2", model.ResourceGroups.Keys);
+    }
 
-        var resourceGroups = await store.GetAllAsync();
-        Assert.NotNull(resourceGroups);
-        Assert.Equal(2, resourceGroups.Count);
-        Assert.Equal("resourceGroup1", resourceGroups[0].Name);
-        Assert.Contains("This is my first resource group", resourceGroups[0].Description);
-        Assert.Equal("resourceGroup2", resourceGroups[1].Name);
-        Assert.Contains("This is my second resource group", resourceGroups[1].Description);
+    private static async Task<ConfigurationModel> BuildModelAsync()
+    {
+        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
+        var groups = new JObject { ["resourceGroups"] = configuration["resourceGroups"]?.DeepClone() };
+        var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver());
+        return await store.BuildAsync([groups]);
     }
 }

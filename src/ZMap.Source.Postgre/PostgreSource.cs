@@ -18,9 +18,31 @@ using ZMap.Model;
 
 namespace ZMap.Source.Postgre;
 
-public sealed class PostgreSource(string connectionString) : SpatialDatabaseSource(connectionString), IValidatedSource,
+internal sealed class PostgreSource(string connectionString) : IDisposable, IValidatedSource,
     IRequestFilterValidator
 {
+    /// <summary>数据源使用的数据库连接字符串。</summary>
+    public string ConnectionString { get; } = connectionString;
+    /// <summary>物理连接配置标识。</summary>
+    public string ProfileId { get; set; }
+    /// <summary>请求级数据源键。</summary>
+    public string Key { get; set; }
+    /// <summary>数据源名称。</summary>
+    public string Name { get; set; }
+    /// <summary>数据源的 EPSG 标识。</summary>
+    public int Srid { get; set; }
+    /// <summary>数据源的坐标参考系统。</summary>
+    public ProjNet.CoordinateSystems.CoordinateSystem CoordinateSystem { get; set; }
+    /// <summary>数据库表或视图名称。</summary>
+    public string Table { get; set; }
+    /// <summary>要素标识列名称。</summary>
+    public string Id { get; set; }
+    /// <summary>空间几何列名称，默认 geom。</summary>
+    public string Geometry { get; set; } = "geom";
+    /// <summary>固定过滤表达式。</summary>
+    public string Where { get; set; }
+    /// <summary>允许读取的属性列集合；null 表示未限制。</summary>
+    public HashSet<string> Properties { get; set; }
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<PostgreSource>);
     private readonly SharedPools _pools = new();
     private int _disposed;
@@ -37,14 +59,14 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
     /// <returns>数据集验证任务。</returns>
     /// <exception cref="ArgumentException">数据集定义不合法。</exception>
     /// <exception cref="InvalidOperationException">表不存在、不可读取或所需列不满足要求。</exception>
-    public override Task LoadAsync() => LoadAsync(CancellationToken.None);
+    public Task LoadAsync() => LoadAsync(CancellationToken.None);
 
     /// <summary>连接并验证数据集，支持取消正在执行的网络操作。</summary>
     /// <param name="cancellationToken">候选配置的取消信号。</param>
     /// <returns>数据集验证任务。</returns>
     /// <exception cref="OperationCanceledException">验证被取消。</exception>
     /// <exception cref="ArgumentException">数据集或字段无效。</exception>
-    public override Task LoadAsync(CancellationToken cancellationToken) => LoadBatchAsync([this], cancellationToken);
+    public Task LoadAsync(CancellationToken cancellationToken) => LoadBatchAsync([this], cancellationToken);
 
     /// <summary>使用一次参数化目录查询验证同一连接上的全部发布数据集。</summary>
     /// <param name="sources">同一连接的 PostgreSQL 数据集。</param>
@@ -53,7 +75,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
     /// <exception cref="ArgumentException">批次为空或包含其他连接或驱动。</exception>
     /// <exception cref="DatasetValidationException">指定数据集或所需字段不可用。</exception>
     /// <exception cref="OperationCanceledException">验证被取消。</exception>
-    public override async Task LoadBatchAsync(IReadOnlyList<SpatialDatabaseSource> sources, CancellationToken cancellationToken)
+    public async Task LoadBatchAsync(IReadOnlyList<PostgreSource> sources, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sources);
         if (sources.Count == 0 || !ReferenceEquals(sources[0], this))
@@ -62,7 +84,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         var relations = new string[sources.Count];
         for (var i = 0; i < sources.Count; i++)
         {
-            if (sources[i] is not PostgreSource source || source.ConnectionString != ConnectionString)
+            if (sources[i] is not { } source || source.ConnectionString != ConnectionString)
                 throw new ArgumentException("The batch must use the same PostgreSQL connection.", nameof(sources));
             try { source.ValidateDefinition(true); }
             catch (ArgumentException exception)
@@ -101,24 +123,98 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         }
         for (var i = 0; i < datasets.Length; i++)
         {
-            var source = datasets[i];
-            var fields = columns[i];
-            if (fields.Count == 0)
-                throw new DatasetValidationException(i, nameof(Table), "Table was not found or has no columns.");
-            if (!fields.TryGetValue(source.Geometry.ToLowerInvariant(), out var geometry) || !geometry.Readable ||
-                geometry.Type is not ("geometry" or "geography"))
-                throw new DatasetValidationException(i, nameof(Geometry), "A readable geometry or geography column is required.");
-            if (!string.IsNullOrWhiteSpace(source.Where))
-                source.ValidateFixedFilterFields(fields, i);
-            if (source.Properties is { Count: > 0 })
-            {
-                foreach (var column in source.Properties.Append(source.Id))
-                    if (!fields.TryGetValue(column.ToLowerInvariant(), out var info) || !info.Readable)
-                        throw new DatasetValidationException(i, nameof(Properties), "A configured attribute column is missing or unreadable.");
-            }
-            else if (fields.Values.Any(column => !column.Readable))
-                throw new DatasetValidationException(i, nameof(Properties), "SELECT * requires read permission on every column.");
+            datasets[i].ValidateDatasetFields(columns[i], i, validateFixedFilter: true);
         }
+    }
+
+    /// <summary>使用同一数据库连接批量发现多个数据集的完整元数据。</summary>
+    /// <param name="sources">同一连接上的 PostGIS 数据源；顺序决定结果索引。</param>
+    /// <param name="cancellationToken">候选构建取消信号。</param>
+    /// <returns>按数据集顺序排列的元数据结果。</returns>
+    /// <exception cref="ArgumentNullException">数据源集合为 null。</exception>
+    /// <exception cref="ArgumentException">数据源为空、连接不一致或定义无效。</exception>
+    /// <exception cref="DatasetValidationException">某个数据集的字段或权限无效。</exception>
+    internal static async Task<ImmutableArray<PostgreSourceMetadata>> DiscoverBatchMetadataAsync(
+        IReadOnlyList<PostgreSource> sources, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (sources.Count == 0)
+            throw new ArgumentException("PostgreSQL discovery batch cannot be empty.", nameof(sources));
+        var first = sources[0];
+        var relations = new string[sources.Count];
+        foreach (var (source, index) in sources.Select((value, index) => (value, index)))
+        {
+            if (source == null || source.ConnectionString != first.ConnectionString ||
+                source.ProfileId != first.ProfileId)
+                throw new ArgumentException("PostgreSQL discovery batch must use one connection profile.",
+                    nameof(sources));
+            try
+            {
+                source.ValidateDefinition(true);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new DatasetValidationException(index, exception.ParamName ?? "source",
+                    "Dataset definition is invalid.");
+            }
+            relations[index] = source.Table;
+        }
+
+        using var lease = first._pools.Cache.Acquire((first.ProfileId ?? "", first.ConnectionString),
+            static profile =>
+            {
+                var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
+                builder.UseNetTopologySuite();
+                return builder.Build();
+            });
+        await using var connection = await lease.Resource.OpenConnectionAsync(cancellationToken);
+        var columns = await ReadFieldsBatchAsync(connection, relations, cancellationToken);
+        var result = ImmutableArray.CreateBuilder<PostgreSourceMetadata>(sources.Count);
+        for (var index = 0; index < sources.Count; index++)
+        {
+            var source = sources[index];
+            source.ValidateDatasetFields(columns[index], index, validateFixedFilter: true);
+            var relation = await source.ReadRelationAsync(connection, cancellationToken);
+            var srid = await source.ReadSridAsync(connection, relation, cancellationToken);
+            var geometryType = await source.ReadGeometryTypeAsync(connection, relation, cancellationToken);
+            var extent = await source.ReadEstimatedExtentAsync(connection, relation, cancellationToken);
+            result.Add(new PostgreSourceMetadata(srid, extent, geometryType,
+                columns[index].Select(field => new SourceField
+                {
+                    Name = field.Key,
+                    Type = field.Value.Type,
+                    Readable = field.Value.Readable
+                }).ToImmutableArray()));
+        }
+        return result.ToImmutable();
+    }
+
+    private static async Task<Dictionary<string, (string Type, bool Readable)>[]>
+        ReadFieldsBatchAsync(NpgsqlConnection connection, IReadOnlyList<string> relations,
+            CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT (r.ordinality - 1)::integer, a.attname, t.typname,
+                   has_column_privilege(c.oid, a.attnum, 'SELECT')
+            FROM unnest(@relations) WITH ORDINALITY AS r(relation, ordinality)
+            LEFT JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(r.relation)
+            LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+                 AND a.attnum > 0 AND NOT a.attisdropped
+            LEFT JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+            """;
+        command.Parameters.AddWithValue("relations", relations.ToArray());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var columns = new Dictionary<string, (string Type, bool Readable)>[relations.Count];
+        for (var index = 0; index < columns.Length; index++)
+            columns[index] = new Dictionary<string, (string Type, bool Readable)>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(1))
+                columns[reader.GetInt32(0)][reader.GetString(1)] =
+                    (reader.GetString(2), reader.GetBoolean(3));
+        }
+        return columns;
     }
 
     /// <summary>校验固定过滤器引用的字段存在且具有读取权限。</summary>
@@ -197,17 +293,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
 
         var relation = await ReadRelationAsync(connection, cancellationToken);
         var fields = await ReadFieldsAsync(connection, cancellationToken);
-        if (fields.Count == 0)
-        {
-            throw new DatasetValidationException(0, nameof(Table), "Table was not found or has no columns.");
-        }
-
-        if (!fields.TryGetValue(Geometry.ToLowerInvariant(), out var geometry) || !geometry.Readable ||
-            geometry.Type is not ("geometry" or "geography"))
-        {
-            throw new DatasetValidationException(0, nameof(Geometry),
-                "A readable geometry or geography column is required.");
-        }
+        ValidateDiscoveredFields(fields);
 
         var srid = await ReadSridAsync(connection, relation, cancellationToken);
         var geometryType = await ReadGeometryTypeAsync(connection, relation, cancellationToken);
@@ -225,6 +311,49 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
                     Readable = field.Readable
                 })
                 .ToImmutableArray());
+    }
+
+    /// <summary>按 PostgreSQL 未加引号标识符语义验证发现的真实列名与读取权限。</summary>
+    /// <param name="fields">以数据库真实列名为键的字段类型与权限。</param>
+    /// <exception cref="ArgumentNullException">字段集合为 null。</exception>
+    /// <exception cref="DatasetValidationException">表、几何列或所需属性列不可读取。</exception>
+    internal void ValidateDiscoveredFields(
+        IReadOnlyDictionary<string, (string Name, string Type, bool Readable)> fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        var columns = fields.ToDictionary(field => field.Key, field => (field.Value.Type, field.Value.Readable),
+            StringComparer.Ordinal);
+        ValidateDatasetFields(columns, 0, validateFixedFilter: false);
+    }
+
+    /// <summary>以数据库实际列名验证单个数据集，供批量旧快照及运行时发现共享。</summary>
+    /// <param name="fields">按真实列名索引的字段类型及读取权限。</param>
+    /// <param name="index">数据集在当前批次中的索引。</param>
+    /// <param name="validateFixedFilter">是否同时验证旧快照的固定过滤字段。</param>
+    /// <exception cref="ArgumentNullException">字段集合为 null。</exception>
+    /// <exception cref="DatasetValidationException">表、几何列、过滤字段或属性列不可读取。</exception>
+    internal void ValidateDatasetFields(IReadOnlyDictionary<string, (string Type, bool Readable)> fields,
+        int index, bool validateFixedFilter)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        if (fields.Count == 0)
+            throw new DatasetValidationException(index, nameof(Table), "Table was not found or has no columns.");
+        if (!fields.TryGetValue(Geometry.ToLowerInvariant(), out var geometry) || !geometry.Readable ||
+            geometry.Type is not ("geometry" or "geography"))
+            throw new DatasetValidationException(index, nameof(Geometry),
+                "A readable geometry or geography column is required.");
+        if (validateFixedFilter && !string.IsNullOrWhiteSpace(Where))
+            ValidateFixedFilterFields(fields, index);
+        if (Properties is { Count: > 0 })
+        {
+            foreach (var column in Properties.Append(Id))
+                if (!fields.TryGetValue(column.ToLowerInvariant(), out var field) || !field.Readable)
+                    throw new DatasetValidationException(index, nameof(Properties),
+                        "A configured attribute column is missing or unreadable.");
+        }
+        else if (fields.Values.Any(field => !field.Readable))
+            throw new DatasetValidationException(index, nameof(Properties), validateFixedFilter
+                ? "SELECT * requires read permission on every column." : "All selected columns must be readable.");
     }
 
     private async Task<(string Schema, string Table)> ReadRelationAsync(NpgsqlConnection connection,
@@ -267,7 +396,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         while (await reader.ReadAsync(cancellationToken))
         {
             var name = reader.GetString(0);
-            fields[name.ToLowerInvariant()] = (name, reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+            fields[name] = (name, reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
                 reader.GetBoolean(2));
         }
 
@@ -281,7 +410,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         command.CommandText = "SELECT Find_SRID(@schema, @table, @geometry)";
         command.Parameters.AddWithValue("schema", relation.Schema);
         command.Parameters.AddWithValue("table", relation.Table);
-        command.Parameters.AddWithValue("geometry", Geometry);
+        command.Parameters.AddWithValue("geometry", MetadataGeometryColumn);
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return result is int value and > 0 ? value : null;
     }
@@ -298,7 +427,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
             """;
         command.Parameters.AddWithValue("schema", relation.Schema);
         command.Parameters.AddWithValue("table", relation.Table);
-        command.Parameters.AddWithValue("geometry", Geometry);
+        command.Parameters.AddWithValue("geometry", MetadataGeometryColumn);
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return MapGeometryType(result as string);
     }
@@ -315,7 +444,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
                 """;
             command.Parameters.AddWithValue("schema", relation.Schema);
             command.Parameters.AddWithValue("table", relation.Table);
-            command.Parameters.AddWithValue("geometry", Geometry);
+            command.Parameters.AddWithValue("geometry", MetadataGeometryColumn);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
             {
@@ -330,6 +459,9 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
             return null;
         }
     }
+
+    /// <summary>供 PostGIS 元数据函数使用的实际列名，与未加引号查询标识符的折叠规则一致。</summary>
+    internal string MetadataGeometryColumn => Geometry.ToLowerInvariant();
 
     private static SourceGeometryType? MapGeometryType(string type)
     {
@@ -346,7 +478,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         };
     }
 
-    public override async IAsyncEnumerable<Feature> GetFeaturesAsync(
+    public async IAsyncEnumerable<Feature> GetFeaturesAsync(
         Envelope bbox,
         string fitler,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -400,7 +532,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
                     : reader.GetValue(i);
             }
 
-            var f = new Feature(Geometry, attributes);
+            var f = CreateFeature(attributes);
             if (f.Geometry == null)
             {
                 continue;
@@ -425,6 +557,16 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
 
             yield return f;
         }
+    }
+
+    /// <summary>从数据库实际列名构造要素，并移除几何列的属性副本。</summary>
+    /// <param name="attributes">非空数据库列值集合。</param>
+    /// <returns>包含解析后几何和其余属性的要素；缺少几何时几何为空。</returns>
+    /// <exception cref="ArgumentNullException">属性集合为 null。</exception>
+    internal Feature CreateFeature(IDictionary<string, dynamic> attributes)
+    {
+        ArgumentNullException.ThrowIfNull(attributes);
+        return new Feature(MetadataGeometryColumn, attributes);
     }
 
     /// <summary>创建查询命令并保留连接配置中的命令超时。</summary>
@@ -468,6 +610,13 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
     /// <exception cref="ArgumentException">过滤为空、结构不受支持或过于复杂。</exception>
     /// <exception cref="Newtonsoft.Json.JsonException">过滤不是合法 JSON。</exception>
     public void ValidateRequestFilter(string filter)
+        => ValidateFilterExpression(filter);
+
+    /// <summary>验证受控请求过滤的语法和复杂度，不连接数据库。</summary>
+    /// <param name="filter">非空 JSON 过滤。</param>
+    /// <exception cref="ArgumentException">过滤为空、结构不受支持或过于复杂。</exception>
+    /// <exception cref="Newtonsoft.Json.JsonException">过滤不是合法 JSON。</exception>
+    internal static void ValidateFilterExpression(string filter)
     {
         if (string.IsNullOrWhiteSpace(filter))
             throw new ArgumentException("Request filter is empty.");
@@ -697,9 +846,9 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         return ownCondition == null ? childrenCondition : ownCondition + " AND " + childrenCondition;
     }
 
-    public override Envelope Envelope => null;
+    public Envelope Envelope => null;
 
-    public override ISource Clone()
+    public PostgreSource Clone()
     {
         // return new PostgreSource(ConnectionString, Database)
         // {
@@ -718,7 +867,7 @@ public sealed class PostgreSource(string connectionString) : SpatialDatabaseSour
         return clone;
     }
 
-    public override void Dispose()
+    public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0 &&
             Interlocked.Decrement(ref _pools.References) == 0)

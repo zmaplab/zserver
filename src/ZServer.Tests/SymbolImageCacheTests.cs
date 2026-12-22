@@ -23,7 +23,7 @@ public class SymbolImageCacheTests
         {
             var uri = new CSharpExpressionV2<string>(_ => new Uri(path).AbsoluteUri);
             var size = new CSharpExpressionV2<int?>(_ => 16);
-            var renderer = new SymbolRenderer(new SymbolStyle { Uri = uri, Size = size });
+            var renderer = new SymbolRenderer(new MarkerSymbolizer { Uri = uri, Size = size });
 
             Assert.Throws<InvalidOperationException>(() => Draw(renderer));
             File.WriteAllText(path, "invalid image");

@@ -9,9 +9,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Newtonsoft.Json.Linq;
 using Orleans;
+using SkiaSharp;
 using Xunit;
 using ZMap.Permission;
 using ZServer.Interfaces.WMS;
+using ZServer.Interfaces.WMTS;
 using ZServer.Permission;
 using ZServer.SiloHost;
 
@@ -31,14 +33,14 @@ public class SiloHostIntegrationTests
         if (mode != null)
         {
             Directory.SetCurrentDirectory(Environment.GetEnvironmentVariable("SILO_INTEGRATION_TEST_DIRECTORY")!);
-            await RunIsolatedHost(mode == "valid");
+            await RunIsolatedHost(mode is "valid" or "runtime", mode == "runtime");
             return;
         }
         var directory = Path.Combine(Path.GetTempPath(), "zserver-silo-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
         {
-            foreach (var scenario in new[] { "valid", "invalid" })
+            foreach (var scenario in new[] { "valid", "invalid", "runtime" })
             {
                 var start = new ProcessStartInfo("dotnet") { WorkingDirectory = directory, RedirectStandardOutput = true, RedirectStandardError = true };
                 start.ArgumentList.Add("vstest");
@@ -66,7 +68,7 @@ public class SiloHostIntegrationTests
         }
     }
 
-    private static async Task RunIsolatedHost(bool valid)
+    private static async Task RunIsolatedHost(bool valid, bool runtime)
     {
         var directory = Directory.GetCurrentDirectory();
         var dependencies = JObject.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ZServer.SiloHost.deps.json")));
@@ -89,26 +91,46 @@ public class SiloHostIntegrationTests
         };
         var path = Path.Combine(directory, "config.json");
         await File.WriteAllTextAsync(path, config.ToString());
-        using var host = Program.CreateHostBuilder(["--standalone", "true", "--config:address", path]).Build();
-        var snapshots = host.Services.GetRequiredService<ConfigurationSnapshots>();
-        Assert.Single(host.Services.GetServices<ConfigurationSnapshots>());
+        var args = runtime
+            ? new[] { "--standalone", "true", "--config:address", path }
+            : new[] { "--standalone", "true", "--config:address", path };
+        using var host = Program.CreateHostBuilder(args).Build();
+        var runtimeSnapshots = host.Services.GetRequiredService<ZServer.Runtime.RuntimeSnapshots>();
         if (!valid)
         {
             await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
-            Assert.Throws<InvalidOperationException>(() => snapshots.Acquire());
+            Assert.False(runtimeSnapshots.IsReady);
             return;
         }
         await host.StartAsync();
         try
         {
-            using var lease = snapshots.Acquire();
-            Assert.NotNull(lease.LayerQuery);
+            Assert.True(runtimeSnapshots.IsReady);
             Assert.IsType<PermissionService>(host.Services.GetRequiredService<IPermissionService>());
             var grain = host.Services.GetRequiredService<IGrainFactory>().GetGrain<IWMSGrain>(0);
             var response = await grain.GetMapAsync("cog", "", "EPSG:3857", "0,0,512,512", 256, 256,
                 "image/png", false, "0xFFFFFF", 0, null, null, new Dictionary<string, object>());
             Assert.Null(response.Exception);
             Assert.NotEmpty(response.Body);
+            using var bitmap = SKBitmap.Decode(response.Body);
+            Assert.NotNull(bitmap);
+            Assert.Contains(bitmap.Pixels, pixel =>
+                pixel.Alpha > 0 && (pixel.Red > pixel.Green + 20 || pixel.Green > pixel.Red + 20));
+
+            using var runtimeLease = runtimeSnapshots.Acquire();
+            var gridSet = await runtimeLease.Snapshot.GridSets.FindAsync("EPSG:3857");
+            Assert.NotNull(gridSet);
+            var matrix = gridSet.GetNearestLevel(3571.4285714285716);
+            Assert.NotNull(matrix);
+            var tile = gridSet.GetTileCoordForXyAndZ(128, 384, matrix.Name);
+            var wmts = host.Services.GetRequiredService<IGrainFactory>().GetGrain<IWMTSGrain>("cog");
+            var tileResponse = await wmts.GetTileAsync("cog", "", "image/png", "EPSG:3857", matrix.Name,
+                tile.Y, tile.X, null, new Dictionary<string, object>());
+            Assert.Null(tileResponse.Exception);
+            using var tileBitmap = SKBitmap.Decode(tileResponse.Body);
+            Assert.NotNull(tileBitmap);
+            Assert.Contains(tileBitmap.Pixels, pixel =>
+                pixel.Alpha > 0 && (pixel.Red > pixel.Green + 20 || pixel.Green > pixel.Red + 20));
         }
         finally
         {

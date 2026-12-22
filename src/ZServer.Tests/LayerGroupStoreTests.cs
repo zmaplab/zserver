@@ -1,83 +1,74 @@
-﻿using System.Linq;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
-using ZServer.Store;
 using Xunit;
-using ZMap.Source.Postgre;
+using ZMap.DynamicCompiler;
+using ZMap.Infrastructure;
+using ZMap.Source.ShapeFile;
+using ZServer.Model;
+using ZServer.Runtime;
+using ZServer.Secrets;
+using ZServer.Store;
 
 namespace ZServer.Tests;
 
-/// <summary>验证图层组配置加载、查询及并发读取。</summary>
-public class LayerGroupStoreTests : BaseTests, IAsyncLifetime
+/// <summary>验证旧图层组配置在 V2 运行时中的成员、资源组和并发读取。</summary>
+public class LayerGroupStoreTests
 {
-    /// <summary>在每个测试开始前加载图层组测试配置。</summary>
-    /// <returns>配置刷新任务。</returns>
-    public Task InitializeAsync()
-    {
-        return RefreshAsync();
-    }
-
-    /// <summary>完成测试清理。</summary>
-    /// <returns>已完成的任务。</returns>
-    public Task DisposeAsync()
-    {
-        return Task.CompletedTask;
-    }
-
-    private Task RefreshAsync()
-    {
-        var provider = new FileJsonStoreProvider("layers.json", NullLogger<FileJsonStoreProvider>.Instance);
-        return GetService<RefreshConfigService>().RefreshAsync(provider, NullLogger.Instance);
-    }
-
+    /// <summary>大量并发读取同一运行时组时，成员绑定保持稳定且没有额外固定过滤。</summary>
+    /// <returns>并发验证任务。</returns>
     [Fact]
     public async Task ParallelTest()
     {
-        var list = Enumerable.Range(0, 10000).ToList();
-
-        await Parallel.ForEachAsync(list, async (i, token) =>
+        using var snapshot = await BuildSnapshotAsync();
+        await Parallel.ForEachAsync(Enumerable.Range(0, 10000), (index, cancellationToken) =>
         {
-            var store = GetScopedService<ILayerGroupStore>();
-            var layerGroup = await store.FindAsync("resourceGroup1", "berlin_group");
-            var layer = layerGroup.Layers.First(x => x.Name == "berlin_db");
-
-            var source = layer.Source as PostgreSource;
-            Assert.NotNull(source);
-            Assert.True(string.IsNullOrEmpty(source.Where));
+            var group = snapshot.Groups["berlin_group"];
+            var layer = group.Layers.Single(item => item.Name == "berlin_db");
+            Assert.Equal("berlin_db", layer.DataBinding.SourceId);
+            Assert.True(string.IsNullOrEmpty(layer.DataBinding.LegacyFixedFilter));
+            return ValueTask.CompletedTask;
         });
     }
 
+    /// <summary>图层组保留启用状态、成员顺序及资源组描述。</summary>
+    /// <returns>配置验证任务。</returns>
     [Fact]
     public async Task FindByName()
     {
-        var store = GetScopedService<ILayerGroupStore>();
-        var layerGroup = await store.FindAsync("berlin_group");
-        Assert.NotNull(layerGroup);
-        Assert.Equal("berlin_group", layerGroup.Name);
-        Assert.True(layerGroup.Enabled);
-
-        var shpLayer = layerGroup.Layers[0];
-        var pgLayer = layerGroup.Layers[1];
-        Assert.Equal("berlin_shp", shpLayer.Name);
-        Assert.Equal("berlin_db", pgLayer.Name);
-        Assert.Equal("resourceGroup1", layerGroup.ResourceGroup.Name);
-        Assert.Contains("This is my first resource group", layerGroup.ResourceGroup.Description);
+        using var snapshot = await BuildSnapshotAsync();
+        var group = snapshot.Groups["berlin_group"];
+        Assert.Equal("berlin_group", group.Name);
+        Assert.True(group.Enabled);
+        Assert.Equal(new[] { "berlin_shp", "berlin_db" }, group.Layers.Select(layer => layer.Name));
+        Assert.Equal("resourceGroup1", group.ResourceGroup.Name);
+        Assert.Contains("This is my first resource group", group.ResourceGroup.Description);
     }
 
+    /// <summary>两个图层组分别关联配置中的资源组。</summary>
+    /// <returns>配置验证任务。</returns>
     [Fact]
     public async Task GetAll()
     {
-        var store = GetScopedService<ILayerGroupStore>();
+        using var snapshot = await BuildSnapshotAsync();
+        Assert.Equal(2, snapshot.Groups.Count);
+        var first = snapshot.Groups["berlin_group"];
+        var second = snapshot.Groups["berlin_group2"];
+        Assert.Equal("resourceGroup1", first.ResourceGroup.Name);
+        Assert.Contains("This is my first resource group", first.ResourceGroup.Description);
+        Assert.Equal("resourceGroup2", second.ResourceGroup.Name);
+        Assert.Contains("This is my second resource group", second.ResourceGroup.Description);
+    }
 
-        var layerGroups = await store.GetAllAsync();
-        Assert.NotNull(layerGroups);
-        Assert.Equal(2, layerGroups.Count);
-        var berlinGroup = layerGroups.First(x => x.Name == "berlin_group");
-        var berlinGroup2 = layerGroups.First(x => x.Name == "berlin_group2");
-
-        Assert.Equal("resourceGroup1", berlinGroup.ResourceGroup.Name);
-        Assert.Contains("This is my first resource group", berlinGroup.ResourceGroup.Description);
-        Assert.Equal("resourceGroup2", berlinGroup2.ResourceGroup.Name);
-        Assert.Contains("This is my second resource group", berlinGroup2.ResourceGroup.Description);
+    /// <summary>从本地 ShapeFile 夹具构建旧配置对应的运行时快照。</summary>
+    /// <returns>调用方负责释放的运行时快照。</returns>
+    internal static async Task<RuntimeSnapshot> BuildSnapshotAsync()
+    {
+        CSharpDynamicCompiler.Load<NatashaDynamicCompiler>();
+        var files = new FileJsonStoreProvider("layers.json", NullLogger<FileJsonStoreProvider>.Instance);
+        var configurations = await new BaseTests.TestFileConfigurationProvider(files).GetConfigurationAsync();
+        var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
+        var model = await store.BuildAsync(configurations);
+        return new RuntimeSnapshotBuilder().Build(model, 1);
     }
 }

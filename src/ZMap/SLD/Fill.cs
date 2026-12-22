@@ -58,7 +58,7 @@ public class Fill : IStyle
     {
         if (Parameters?.Any(x => x == null || (x.Name != "fill" && x.Name != "fill-opacity")) == true)
             throw new NotSupportedException("Unsupported SLD fill parameter.");
-        if (visitor.Pop() is not FillStyle fillStyle)
+        if (visitor.Pop() is not FillSymbolizer fillStyle)
         {
             throw new InvalidOperationException("SLD fill requires a fill style.");
         }

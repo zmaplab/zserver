@@ -20,6 +20,7 @@ internal sealed class SnapshotTileCache : IDisposable
     private readonly ConcurrentDictionary<string, byte> _pending = new();
     private readonly Action<string> _deleteVersion;
     private int _sweeping;
+    private int _disposed;
     private static FileShare LockShare => OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None;
 
     internal static SnapshotTileCache Shared => Holder.Get();
@@ -146,7 +147,11 @@ internal sealed class SnapshotTileCache : IDisposable
     /// <summary>停止后台回收并释放实例锁，剩余缓存可由其他实例回收。</summary>
     public void Dispose()
     {
-        _sweepTimer.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        // 等待已启动的清理回调结束，避免释放实例锁后仍访问已由调用方删除的目录。
+        using var stopped = new ManualResetEvent(false);
+        if (_sweepTimer.Dispose(stopped))
+            stopped.WaitOne();
         _instanceLock.Dispose();
     }
 

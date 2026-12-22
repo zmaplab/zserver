@@ -15,8 +15,8 @@ public class StyleEvaluationBenchmark
 {
     private readonly Geometry _geometry = new Point(1, 1);
     private List<Feature> _features;
-    private StyleGroup _template;
-    private StyleGroup _reusedGroup;
+    private StyleRule _template;
+    private StyleRule _reusedGroup;
 
     /// <summary>
     /// 单次渲染请求中的 Feature 数量。
@@ -43,7 +43,7 @@ public class StyleEvaluationBenchmark
     }
 
     /// <summary>
-    /// 当前实现：每个 Feature 创建完整的 StyleGroup 深副本。
+    /// 每个 Feature 创建完整的样式规则深副本。
     /// </summary>
     /// <returns>用于防止测试结果被优化掉的确定性校验值。</returns>
     [Benchmark(Baseline = true)]
@@ -61,7 +61,7 @@ public class StyleEvaluationBenchmark
     }
 
     /// <summary>
-    /// 优化实现：复用请求级 StyleGroup；表达式本身无 Feature 求值状态。
+    /// 复用请求级样式规则；表达式本身无 Feature 求值状态。
     /// </summary>
     /// <returns>用于防止测试结果被优化掉的确定性校验值。</returns>
     [Benchmark]
@@ -77,13 +77,13 @@ public class StyleEvaluationBenchmark
         return checksum;
     }
 
-    private static StyleGroup CreateStyleGroup()
+    private static StyleRule CreateStyleGroup()
     {
-        return new StyleGroup
+        return new StyleRule
         {
-            Styles =
+            Symbolizers =
             [
-                new FillStyle
+                new FillSymbolizer
                 {
                     Opacity = new CSharpExpressionV2<float?>(_ => 1),
                     Pattern = new CSharpExpressionV2<string>(_ => "pattern"),
@@ -91,7 +91,7 @@ public class StyleEvaluationBenchmark
                     Translate = new CSharpExpressionV2<double[]>( _ => [1, 1]),
                     TranslateAnchor = new CSharpExpressionV2<TranslateAnchor?>(_ => TranslateAnchor.Map)
                 },
-                new LineStyle
+                new LineSymbolizer
                 {
                     Opacity = new CSharpExpressionV2<float?>(_ => 1),
                     Pattern = new CSharpExpressionV2<string>(_ => "pattern"),
@@ -108,7 +108,7 @@ public class StyleEvaluationBenchmark
                     Blur = new CSharpExpressionV2<int?>(_ => 0),
                     Gradient = new CSharpExpressionV2<int?>(_ => 0)
                 },
-                new TextStyle
+                new TextSymbolizer
                 {
                     Label = new CSharpExpressionV2<string>(feature => feature["value"].ToString()),
                     Color = new CSharpExpressionV2<string>(_ => "#000000"),
@@ -133,11 +133,11 @@ public class StyleEvaluationBenchmark
         };
     }
 
-    private static int GetChecksum(StyleGroup group, Feature feature)
+    private static int GetChecksum(StyleRule group, Feature feature)
     {
-        var fill = (FillStyle)group.Styles[0];
-        var line = (LineStyle)group.Styles[1];
-        var text = (TextStyle)group.Styles[2];
+        var fill = (FillSymbolizer)group.Symbolizers[0];
+        var line = (LineSymbolizer)group.Symbolizers[1];
+        var text = (TextSymbolizer)group.Symbolizers[2];
 
         return (fill.Color?.Evaluate(feature)?.Length ?? 0)
             + (line.Width?.Evaluate(feature) ?? 0)

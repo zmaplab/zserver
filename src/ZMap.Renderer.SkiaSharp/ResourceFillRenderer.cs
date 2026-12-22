@@ -9,7 +9,7 @@ using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
-public class ResourceFillRenderer(ResourceFillStyle style) : FillRenderer(style)
+public class ResourceFillRenderer(ResourceFillSymbolizer style) : FillRenderer(style)
 {
     private static readonly ResourceCache<string, SKImage> Images = new(128, TimeSpan.FromMinutes(30));
     private static readonly SKPathEffect Times1 = SKPathEffect.Create2DLine(1,
@@ -22,8 +22,8 @@ public class ResourceFillRenderer(ResourceFillStyle style) : FillRenderer(style)
 
     protected override SKPaint CreatePaint(ExpressionContext context)
     {
-        var style = (ResourceFillStyle)Style;
-        if (style is SpriteFillStyle)
+        var style = (ResourceFillSymbolizer)Style;
+        if (style is SpriteFillSymbolizer)
             throw new UnsupportedRenderingEffectException("Sprite fill rendering is not supported.");
 
         var uri = style.Uri?.Evaluate(context);

@@ -145,11 +145,11 @@ public class StyledLayerDescriptorTests : BaseTests
 
         var visitor = new SldStyleVisitor();
         visitor.Visit(styledLayerDescriptor1, null);
-        var styleGroups = visitor.StyleGroups;
-        Assert.Equal(10, styleGroups.Count);
-        Assert.Equal(4, styleGroups[0].Styles.Count);
+        var styleRules = visitor.StyleRules;
+        Assert.Equal(10, styleRules.Count);
+        Assert.Equal(4, styleRules[0].Symbolizers.Length);
 
-        var style1 = (LineStyle)styleGroups[0].Styles[1];
+        var style1 = (ZMap.Style.LineSymbolizer)styleRules[0].Symbolizers[1];
         var evaluatedFeature = new Feature(new Point(1, 1), new Dictionary<string, dynamic>
         {
             { "dasharray", "14 22" },
@@ -158,7 +158,7 @@ public class StyledLayerDescriptorTests : BaseTests
         Assert.Equal(4, style1.DashArray.Evaluate(evaluatedFeature)[0]);
         Assert.Equal(2, style1.DashArray.Evaluate(evaluatedFeature)[1]);
 
-        var style3 = (LineStyle)styleGroups[0].Styles[2];
+        var style3 = (ZMap.Style.LineSymbolizer)styleRules[0].Symbolizers[2];
         Assert.Equal(14, style3.DashArray.Evaluate(evaluatedFeature)[0]);
         Assert.Equal(22, style3.DashArray.Evaluate(evaluatedFeature)[1]);
     }

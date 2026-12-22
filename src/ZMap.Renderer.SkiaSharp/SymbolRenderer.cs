@@ -10,7 +10,7 @@ using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
-public class SymbolRenderer(SymbolStyle style) : SkiaRenderer, ISymbolRenderer<SKCanvas>
+public class SymbolRenderer(MarkerSymbolizer style) : SkiaRenderer, ISymbolRenderer<SKCanvas>
 {
     private static readonly SKBitmap DefaultImage;
     private static readonly ResourceCache<string, SKBitmap> Images = new(128, TimeSpan.FromMinutes(30));

@@ -1,14 +1,24 @@
 namespace ZMap.Style;
 
+/// <summary>符号器适用的数据形态，用于发布样式与数据源之间的兼容性检查。</summary>
+public enum SymbolizerKind
+{
+    /// <summary>未声明数据形态，运行时不能判断其与数据源的兼容性。</summary>
+    Unspecified,
+    /// <summary>适用于矢量要素。</summary>
+    Vector,
+    /// <summary>适用于栅格影像或影像瓦片。</summary>
+    Raster
+}
+
 /// <summary>
 /// 样式符号的不可变模型基类。
 /// </summary>
-/// <remarks>
-/// 旧版 <see cref="Style"/> 暂时继承此类型作为迁移适配；旧类型删除前，
-/// 具体符号属性会逐步迁移为 init-only 属性。
-/// </remarks>
 public abstract class Symbolizer : IVisibleLimit
 {
+    /// <summary>符号器适用的数据形态；自定义类型可重写此属性。</summary>
+    public virtual SymbolizerKind Kind => SymbolizerKind.Unspecified;
+
     /// <summary>符号级过滤表达式。</summary>
     public StyleValue<bool?> Filter { get; set; }
 
@@ -37,5 +47,19 @@ public abstract class Symbolizer : IVisibleLimit
     {
         ArgumentNullException.ThrowIfNull(feature);
         return Matches(new ExpressionContext(feature));
+    }
+
+    /// <summary>创建具有相同渲染属性的独立符号器。</summary>
+    /// <returns>可独立修改的符号器副本。</returns>
+    /// <exception cref="NotSupportedException">具体符号器未实现复制。</exception>
+    public virtual Symbolizer Clone() =>
+        throw new NotSupportedException($"Symbolizer type '{GetType().Name}' cannot be copied.");
+
+    /// <summary>创建可独立修改的符号器副本，供规则快照使用。</summary>
+    /// <returns>包含相同渲染属性的独立非空符号器；不得返回当前对象。</returns>
+    /// <exception cref="NotSupportedException">符号器类型尚未实现复制。</exception>
+    protected internal virtual Symbolizer CloneForSnapshot()
+    {
+        return Clone();
     }
 }

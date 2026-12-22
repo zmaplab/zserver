@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using ZMap.Model;
+using ZMap.TileGrid;
+using ProjNet.CoordinateSystems;
 
 namespace ZMap.Source;
 
@@ -31,6 +34,30 @@ public interface ISourceProvider
     /// </summary>
     bool SupportsOrderBy => false;
 
+    /// <summary>是否支持受控 JSON 请求过滤；未声明时必须拒绝包含过滤的请求。</summary>
+    bool SupportsRequestFilter => false;
+
+    /// <summary>验证受控请求过滤的语法和复杂度，不访问数据源。</summary>
+    /// <param name="filter">非空过滤表达式。</param>
+    /// <exception cref="ArgumentException">表达式不合法。</exception>
+    /// <exception cref="NotSupportedException">Provider 不支持过滤。</exception>
+    void ValidateRequestFilter(string filter) =>
+        throw new NotSupportedException("The source provider does not support request filtering.");
+
+    /// <summary>是否支持在数据源侧安全执行旧版固定过滤。</summary>
+    bool SupportsLegacyFixedFilter => false;
+
+    /// <summary>是否支持数据库源定义中的 ID 列及属性列限制。</summary>
+    bool SupportsSourceProperties => false;
+
+    /// <summary>不访问数据源，验证旧版固定过滤的语法及其引用字段。</summary>
+    /// <param name="filter">非空固定过滤表达式。</param>
+    /// <param name="info">已发现的数据源字段和访问权限。</param>
+    /// <exception cref="ArgumentException">过滤不合法或引用不可读字段。</exception>
+    /// <exception cref="NotSupportedException">Provider 不支持旧版固定过滤。</exception>
+    void ValidateLegacyFixedFilter(string filter, SourceInfo info) =>
+        throw new NotSupportedException("The source provider does not support legacy fixed filtering.");
+
     /// <summary>
     /// 发现数据源元数据；候选快照构建失败时不得发布。
     /// </summary>
@@ -52,6 +79,26 @@ public interface ISourceProvider
     Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info, SourceOpenContext context,
         CancellationToken cancellationToken);
 }
+
+/// <summary>可按连接批量发现多个数据源的 Provider 扩展契约。</summary>
+public interface IBatchSourceProvider
+{
+    /// <summary>按请求顺序发现同一批数据源。</summary>
+    /// <param name="requests">非空批量发现请求；请求必须属于同一 Provider 连接分组。</param>
+    /// <param name="cancellationToken">候选构建取消信号。</param>
+    /// <returns>按请求数据源标识索引的发现结果。</returns>
+    /// <exception cref="ArgumentNullException">请求集合为 null。</exception>
+    /// <exception cref="OperationCanceledException">发现被取消。</exception>
+    Task<IReadOnlyDictionary<string, SourceInfo>> DiscoverBatchAsync(
+        IReadOnlyList<SourceDiscoveryRequest> requests, CancellationToken cancellationToken);
+}
+
+/// <summary>Provider 批量发现所需的数据源定义与打开上下文。</summary>
+/// <param name="SourceId">稳定数据源标识。</param>
+/// <param name="Definition">数据源定义。</param>
+/// <param name="Context">包含解析连接和访问策略的上下文。</param>
+public sealed record SourceDiscoveryRequest(
+    string SourceId, SourceDefinition Definition, SourceOpenContext Context);
 
 /// <summary>
 /// 数据源 Reader 基契约，表示一次请求独占的读取会话。
@@ -107,4 +154,15 @@ public interface ITileReader : ISourceReader
     /// <param name="cancellationToken">请求取消信号。</param>
     /// <returns>瓦片影像；越界或不存在时返回 null。</returns>
     Task<ImageData> ReadAsync(TileReadRequest request, CancellationToken cancellationToken);
+}
+
+/// <summary>提供请求期间有效的源瓦片网格，以便按数据源坐标和分辨率定位瓦片。</summary>
+/// <remarks>网格由 Reader 持有；调用方只能读取，不得修改，Reader 释放后不得继续使用。</remarks>
+public interface ISpatialTileReader : ITileReader
+{
+    /// <summary>源数据实际使用的瓦片网格，不是输出请求使用的网格。</summary>
+    GridSet GridSet { get; }
+
+    /// <summary>源数据实际坐标系；未提供时调用方可根据已验证的 SRID 查找。</summary>
+    CoordinateSystem CoordinateSystem { get; }
 }

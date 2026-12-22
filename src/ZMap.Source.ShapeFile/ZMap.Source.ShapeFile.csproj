@@ -8,4 +8,9 @@
     <ItemGroup>
         <ProjectReference Include="..\ZMap\ZMap.csproj" />
     </ItemGroup>
+    <ItemGroup>
+        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+            <_Parameter1>ZServer.Tests</_Parameter1>
+        </AssemblyAttribute>
+    </ItemGroup>
 </Project>

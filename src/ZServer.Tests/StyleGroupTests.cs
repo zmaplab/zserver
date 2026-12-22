@@ -21,10 +21,10 @@ public class StyleGroupTests
     public void AcceptSkipsStylesWhenGroupFilterIsFalse()
     {
         var style = CreateStyle();
-        var group = new StyleGroup
+        var group = new StyleRule
         {
             Filter = new CSharpExpressionV2<bool?>(_ => false),
-            Styles = [style]
+            Symbolizers = [style]
         };
 
         var feature = CreateFeature("red");
@@ -39,10 +39,10 @@ public class StyleGroupTests
     public void AcceptEvaluatesStylesWhenGroupFilterIsTrueOrMissing()
     {
         var trueFilterStyle = CreateStyle();
-        var trueFilterGroup = new StyleGroup
+        var trueFilterGroup = new StyleRule
         {
             Filter = new CSharpExpressionV2<bool?>(_ => true),
-            Styles = [trueFilterStyle]
+            Symbolizers = [trueFilterStyle]
         };
 
         var redFeature = CreateFeature("red");
@@ -50,9 +50,9 @@ public class StyleGroupTests
         Assert.Equal("red", trueFilterStyle.Color.Evaluate(redFeature));
 
         var missingFilterStyle = CreateStyle();
-        var missingFilterGroup = new StyleGroup
+        var missingFilterGroup = new StyleRule
         {
-            Styles = [missingFilterStyle]
+            Symbolizers = [missingFilterStyle]
         };
 
         var blueFeature = CreateFeature("blue");
@@ -67,7 +67,7 @@ public class StyleGroupTests
     public void StatelessExpressionHandlesMultipleFeatures()
     {
         var style = CreateStyle();
-        var group = new StyleGroup { Styles = [style] };
+        var group = new StyleRule { Symbolizers = [style] };
 
         Assert.Equal("red", style.Color.Evaluate(CreateFeature("red")));
         Assert.Equal("blue", style.Color.Evaluate(CreateFeature("blue")));
@@ -79,7 +79,7 @@ public class StyleGroupTests
     [Fact]
     public void ReuseAndCleanMatchesCloneResults()
     {
-        var template = new StyleGroup { Styles = [CreateStyle()] };
+        var template = new StyleRule { Symbolizers = [CreateStyle()] };
         var reusedGroup = template.Clone();
         var baselineValues = new List<string>();
         var reusedValues = new List<string>();
@@ -87,8 +87,8 @@ public class StyleGroupTests
         foreach (var color in new[] { "red", "blue", "green" })
         {
             var baselineGroup = template.Clone();
-            baselineValues.Add(((FillStyle)baselineGroup.Styles[0]).Color.Evaluate(CreateFeature(color)));
-            reusedValues.Add(((FillStyle)reusedGroup.Styles[0]).Color.Evaluate(CreateFeature(color)));
+            baselineValues.Add(((FillSymbolizer)baselineGroup.Symbolizers[0]).Color.Evaluate(CreateFeature(color)));
+            reusedValues.Add(((FillSymbolizer)reusedGroup.Symbolizers[0]).Color.Evaluate(CreateFeature(color)));
         }
 
         Assert.Equal(baselineValues, reusedValues);
@@ -101,7 +101,7 @@ public class StyleGroupTests
     public void RenderingFailureDoesNotMutateStyle()
     {
         var style = CreateStyle();
-        var group = new StyleGroup { Styles = [style] };
+        var group = new StyleRule { Symbolizers = [style] };
 
         try
         {
@@ -115,9 +115,9 @@ public class StyleGroupTests
         Assert.Equal("blue", style.Color.Evaluate(CreateFeature("blue")));
     }
 
-    private static FillStyle CreateStyle()
+    private static FillSymbolizer CreateStyle()
     {
-        return new FillStyle
+        return new FillSymbolizer
         {
             Color = new CSharpExpressionV2<string>(feature => (string)feature["color"])
         };

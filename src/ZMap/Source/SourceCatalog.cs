@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Net.Http;
 using System.Threading;
+using ZMap.Infrastructure;
 using ZMap.Model;
 
 namespace ZMap.Source;
@@ -197,7 +198,7 @@ public sealed class SourceCatalog : IDisposable
         {
             if (connections.Add(connection))
             {
-                connection.Dispose();
+                ResourceDisposal.DisposeSafely(connection);
             }
         }
 
@@ -206,7 +207,7 @@ public sealed class SourceCatalog : IDisposable
         {
             if (providers.Add(provider) && provider is IDisposable disposable)
             {
-                disposable.Dispose();
+                ResourceDisposal.DisposeSafely(disposable);
             }
         }
     }

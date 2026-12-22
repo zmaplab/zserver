@@ -19,7 +19,7 @@ public class TestController : ControllerBase
     [HttpGet]
     public async Task GetAsync()
     {
-        var assembly = typeof(Layer).Assembly;
+        var assembly = typeof(Viewport).Assembly;
         var name = assembly.GetManifestResourceNames().First(x => x.EndsWith("proj.xml"));
         await using var stream = assembly.GetManifestResourceStream(name);
         if (stream == null)

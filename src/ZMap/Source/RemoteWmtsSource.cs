@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Net.Http;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -11,7 +12,7 @@ using ZMap.TileGrid;
 
 namespace ZMap.Source;
 
-public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSource, IValidatedSource
+internal sealed partial class RemoteWmtsSource(string url) : IDisposable, IValidatedSource
 {
     private readonly SnapshotCache _snapshotCache = new();
     private int _disposed;
@@ -36,6 +37,9 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
     public string MatrixSet { get; set; }
 
     public GridSet GridSet { get; set; }
+
+    /// <summary>V2 Provider 提供的严格能力文档网格解析器；旧入口不设置。</summary>
+    internal Func<string, (GridSet GridSet, CoordinateSystem CoordinateSystem, Envelope Extent)> CapabilityGridParser { get; set; }
 
     public IHttpClientFactory HttpClientFactory { get; set; }
 
@@ -105,7 +109,15 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
                     content = await ReadBoundedAsync(responseStream, cancellationToken);
                 }
 
-                capabilities = Capabilities.LoadFromXml(Encoding.UTF8.GetString(content));
+                var xml = Encoding.UTF8.GetString(content);
+                if (CapabilityGridParser != null)
+                {
+                    var verified = CapabilityGridParser(xml);
+                    entry.SetValue(verified);
+                    entry.SetAbsoluteExpiration(TimeSpan.FromMinutes(30));
+                    return verified;
+                }
+                capabilities = Capabilities.LoadFromXml(xml);
             }
 
             if (capabilities == null)
@@ -213,7 +225,8 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
     /// <param name="col">瓦片列号。</param>
     /// <param name="row">瓦片行号。</param>
     /// <param name="cancellationToken">取消 HTTP 请求和文件读写。</param>
-    /// <returns>瓦片图像；远程响应失败时返回空值。</returns>
+    /// <returns>瓦片图像；远程返回 404 时返回空值。</returns>
+    /// <exception cref="HttpRequestException">远端返回非 404 的失败状态。</exception>
     public async Task<ImageData> GetImageAsync(
         string matrix,
         int col,
@@ -236,13 +249,14 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
         }
 
         using var response = await SendAsync(requestUrl, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
         if (!response.IsSuccessStatusCode)
-        {
-            return null;
-        }
+            throw new HttpRequestException("Remote WMTS tile request failed.", null, response.StatusCode);
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         var bytes = await ReadBoundedAsync(stream, cancellationToken);
+        if (bytes.Length == 0)
+            throw new InvalidDataException("Remote WMTS returned an empty tile.");
         Directory.CreateDirectory(_cacheFolder);
         var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
@@ -347,7 +361,7 @@ public partial class RemoteWmtsSource(string url) : ITiledSource, IRemoteHttpSou
             Directory.Delete(_snapshotCache.Folder, recursive: true);
     }
 
-    public ISource Clone()
+    public RemoteWmtsSource Clone()
     {
         var clone = (RemoteWmtsSource)MemberwiseClone();
         clone._disposed = 0;

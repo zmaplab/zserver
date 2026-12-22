@@ -19,7 +19,7 @@ public class FillStyleTests : BaseTests
 
         Parallel.For(0, 10000, _ =>
         {
-            var style = new FillStyle
+            var style = new FillSymbolizer
             {
                 Antialias = true,
                 Opacity = CSharpExpressionV2.Create<float?>("1"),
@@ -51,7 +51,7 @@ public class FillStyleTests : BaseTests
     {
         var data = GetFeatures();
 
-        var style = new FillStyle
+        var style = new FillSymbolizer
         {
             Antialias = true,
             Opacity = CSharpExpressionV2.Create<float?>("1"),
@@ -78,7 +78,7 @@ public class FillStyleTests : BaseTests
     {
         var data = GetFeatures();
 
-        var style = new FillStyle
+        var style = new FillSymbolizer
         {
             Antialias = true,
             Opacity = CSharpExpressionV2.Create<float?>("0.5f"),
@@ -110,7 +110,7 @@ public class FillStyleTests : BaseTests
     {
         var data = GetFeatures();
 
-        var style = new ResourceFillStyle
+        var style = new ResourceFillSymbolizer
         {
             Antialias = true,
             Opacity = CSharpExpressionV2.Create<float?>("0.5f"),

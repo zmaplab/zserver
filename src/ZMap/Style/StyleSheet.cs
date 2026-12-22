@@ -12,7 +12,9 @@ public sealed class StyleSheet
     /// <param name="id">样式表标识。</param>
     /// <param name="name">样式表名称。</param>
     /// <param name="description">样式表说明。</param>
-    public StyleSheet(IEnumerable<object> rules, string id = null, string name = null, string description = null)
+    /// <exception cref="ArgumentNullException">规则集合为 null。</exception>
+    /// <exception cref="ArgumentException">规则类型或符号器无效。</exception>
+    public StyleSheet(IEnumerable<StyleRule> rules, string id = null, string name = null, string description = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
         Rules = ConvertRules(rules).ToImmutableArray();
@@ -73,38 +75,18 @@ public sealed class StyleSheet
         return result.ToImmutable();
     }
 
-    private static IEnumerable<StyleRule> ConvertRules(IEnumerable<object> rules)
+    private static IEnumerable<StyleRule> ConvertRules(IEnumerable<StyleRule> rules)
     {
         ArgumentNullException.ThrowIfNull(rules);
-        foreach (var item in rules)
+        foreach (var rule in rules)
         {
-            if (item is StyleRule rule)
-            {
-                yield return rule;
-                continue;
-            }
-
-            if (item is not StyleGroup legacy)
-            {
+            if (rule == null)
                 throw new ArgumentException("Style sheet rules must not contain null.", nameof(rules));
-            }
-
-            var styles = legacy.Styles ?? [];
-            yield return new StyleRule
-            {
-                Name = legacy.Name,
-                Description = legacy.Description,
-                SldLayerName = legacy.SldLayerName,
-                Filter = legacy.Filter,
-                MinZoom = legacy.MinZoom,
-                MaxZoom = legacy.MaxZoom,
-                ZoomUnit = legacy.ZoomUnit,
-                ElseRule = legacy.IsElseRule,
-                Scope = legacy.RuleScope?.ToString(),
-                LegacyScope = legacy.RuleScope,
-                Styles = styles,
-                Symbolizers = styles.Cast<Symbolizer>().ToImmutableArray()
-            };
+            if (rule.Symbolizers.IsDefault)
+                rule.Symbolizers = ImmutableArray<Symbolizer>.Empty;
+            if (rule.Symbolizers.Any(symbolizer => symbolizer == null))
+                throw new ArgumentException("Style sheet rules must not contain null symbolizers.", nameof(rules));
+            yield return rule;
         }
     }
 }

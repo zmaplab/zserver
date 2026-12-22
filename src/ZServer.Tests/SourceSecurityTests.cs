@@ -1,14 +1,16 @@
 using System;
-using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
-using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
-using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
-using ProjNet.CoordinateSystems;
 using Xunit;
+using ZMap.Model;
 using ZMap.Source;
 using ZMap.Source.Postgre;
+using ZServer.Model;
+using ZServer.Runtime;
+using ZServer.Secrets;
 using ZServer.Store;
 
 namespace ZServer.Tests;
@@ -24,26 +26,12 @@ public class SourceSecurityTests
         {
             ["sources"] = new JObject
             {
-                ["incomplete"] = new JObject { ["provider"] = typeof(MetadataOnlySource).AssemblyQualifiedName }
+                ["incomplete"] = new JObject { ["provider"] = "unknown-metadata-provider" }
             }
         };
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => new SourceStore().RefreshAsync([configuration]));
-        Assert.Contains("sources.incomplete.provider", error.Message);
-        Assert.Contains("rendering capability", error.Message);
-    }
-
-    // 只实现基础 ISource，模拟被错误注册的元数据型驱动。
-    private sealed class MetadataOnlySource : ISource
-    {
-        public MetadataOnlySource() { }
-        public string Key { get; set; }
-        public string Name { get; set; }
-        public int Srid => 4326;
-        public CoordinateSystem CoordinateSystem => null;
-        public Envelope Envelope => null;
-        public Task LoadAsync() => Task.CompletedTask;
-        public ISource Clone() => new MetadataOnlySource();
-        public void Dispose() { }
+        var store = new SourceCatalogStore([new SimulatedPostgreProvider()], new FixedSecretResolver());
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() => store.BuildAsync([configuration]));
+        Assert.Equal("sources.incomplete.provider", error.Path);
     }
 
     /// <summary>两个数据集引用同一个连接配置，但表与字段集合独立。</summary>
@@ -53,7 +41,7 @@ public class SourceSecurityTests
         var configuration = JObject.Parse("""
         {
           "connectionProfiles": {
-            "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader" }
+            "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader", "passwordSecretRef": "test" }
           },
           "sources": {
             "roads": { "profile": "shared", "table": "roads", "id": "id", "properties": ["name"] },
@@ -61,17 +49,18 @@ public class SourceSecurityTests
           }
         }
         """);
-        var store = new SourceStore();
-        await store.RefreshAsync(new List<JObject> { configuration });
-        var roads = (PostgreSource)await store.FindAsync("roads");
-        var rivers = (PostgreSource)await store.FindAsync("rivers");
-        Assert.Equal("shared", roads.ProfileId);
-        Assert.Equal(roads.ConnectionString, rivers.ConnectionString);
-        Assert.Equal("roads", roads.Table);
-        Assert.Equal("public.rivers", rivers.Table);
-        Assert.Equal(3857, rivers.Srid);
-        var clone = (PostgreSource)roads.Clone();
-        clone.Properties.Add("other");
+        var store = new SourceCatalogStore([new SimulatedPostgreProvider()], new FixedSecretResolver());
+        using var catalog = await store.BuildAsync([configuration]);
+        var roads = Assert.IsType<DatabaseSourceDefinition>(catalog.Sources["roads"]);
+        var rivers = Assert.IsType<DatabaseSourceDefinition>(catalog.Sources["rivers"]);
+        Assert.Equal("shared", roads.ConnectionProfileId);
+        Assert.Same(catalog.ResolveConnection("roads"), catalog.ResolveConnection("rivers"));
+        Assert.Equal("roads", roads.TableOrView);
+        Assert.Equal("public", rivers.Schema);
+        Assert.Equal("rivers", rivers.TableOrView);
+        Assert.Equal(3857, catalog.SourceInfos["rivers"].Srid);
+        var changed = roads.Properties.Add("other");
+        Assert.Contains("other", changed);
         Assert.DoesNotContain("other", roads.Properties);
     }
 
@@ -79,31 +68,38 @@ public class SourceSecurityTests
     [Fact]
     public async Task ConcurrentRefreshPublishesCompleteSourceSets()
     {
-        var store = new SourceStore();
         JObject Configuration(string table) => JObject.Parse($$"""
         {
-          "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader" } },
+          "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader", "passwordSecretRef": "test" } },
           "sources": {
             "left": { "profile": "shared", "table": "{{table}}" },
             "right": { "profile": "shared", "table": "{{table}}" }
-          }
+          },
+          "layers": { "left": { "source": "left" }, "right": { "source": "right" } }
         }
         """);
-        await store.RefreshAsync([Configuration("old_data")]);
+        using var snapshots = new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+        {
+            var store = new ConfigurationModelStore([new SimulatedPostgreProvider()], new FixedSecretResolver());
+            var model = await store.BuildAsync(configurations, cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
+        await snapshots.PublishAsync([Configuration("old_data")]);
         var writer = Task.Run(async () =>
         {
             for (var i = 0; i < 200; i++)
-                await store.RefreshAsync([Configuration(i % 2 == 0 ? "new_data" : "old_data")]);
+                await snapshots.PublishAsync([Configuration(i % 2 == 0 ? "new_data" : "old_data")]);
         });
-        var reader = Task.Run(async () =>
+        var reader = Task.Run(() =>
         {
             for (var i = 0; i < 500; i++)
             {
-                var sources = await store.GetAllAsync();
+                using var lease = snapshots.Acquire();
+                var sources = lease.Snapshot.Model.Sources.Sources;
                 Assert.Equal(2, sources.Count);
-                var first = Assert.IsType<PostgreSource>(sources[0]);
-                var second = Assert.IsType<PostgreSource>(sources[1]);
-                Assert.Equal(first.Table, second.Table);
+                var first = Assert.IsType<DatabaseSourceDefinition>(sources["left"]);
+                var second = Assert.IsType<DatabaseSourceDefinition>(sources["right"]);
+                Assert.Equal(first.TableOrView, second.TableOrView);
             }
         });
         await Task.WhenAll(writer, reader);
@@ -115,12 +111,13 @@ public class SourceSecurityTests
     {
         var config = JObject.Parse("""
         {
-          "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader" } },
+          "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader", "passwordSecretRef": "test" } },
           "sources": { "roads": { "profile": "shared", "table": "roads", "where": "id = 1 OR 1 = 1" } }
         }
         """);
-        var exception = await Assert.ThrowsAsync<ArgumentException>(() => new SourceStore().RefreshAsync([config]));
-        Assert.Contains("sources.roads.where", exception.Message);
+        var store = new SourceCatalogStore([new SimulatedPostgreProvider()], new FixedSecretResolver());
+        var exception = await Assert.ThrowsAsync<ModelValidationException>(() => store.BuildAsync([config]));
+        Assert.Equal("sources.roads.where", exception.Path);
     }
 
     /// <summary>非法连接池配置在建立数据源之前报告 Profile 字段。</summary>
@@ -131,15 +128,16 @@ public class SourceSecurityTests
         {
           "connectionProfiles": {
             "shared": {
-              "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader",
+              "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader", "passwordSecretRef": "test",
               "pooling": { "minPoolSize": 4, "maxPoolSize": 2 }
             }
           },
           "sources": { "roads": { "profile": "shared", "table": "roads" } }
         }
         """);
-        var exception = await Assert.ThrowsAsync<ArgumentException>(() => new SourceStore().RefreshAsync([config]));
-        Assert.Contains("connectionProfiles.shared.pooling", exception.Message);
+        var store = new SourceCatalogStore([new SimulatedPostgreProvider()], new FixedSecretResolver());
+        var exception = await Assert.ThrowsAsync<ModelValidationException>(() => store.BuildAsync([config]));
+        Assert.Equal("connectionProfiles.shared.pooling", exception.Path);
     }
 
     /// <summary>旧图层表和坐标系覆盖只影响各自数据集，并与固定过滤组合。</summary>
@@ -148,25 +146,28 @@ public class SourceSecurityTests
     {
         var config = JObject.Parse("""
         {
-          "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader" } },
-          "sources": { "sharedSource": { "profile": "shared", "where": "active = true" } }
+          "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader", "passwordSecretRef": "test" } },
+          "sources": { "sharedSource": { "profile": "shared" } },
+          "layers": {
+            "first": { "source":"sharedSource", "sourceTable":"roads", "sourceSRID":4326, "sourceWhere":"active = true", "definitionFilter":"id > 10" },
+            "second": { "source":"sharedSource", "sourceTable":"rivers", "sourceSRID":3857, "sourceWhere":"active = true" }
+          }
         }
         """);
-        var sources = new SourceStore();
-        await sources.RefreshAsync([config]);
-        var layers = new LayerStore(null, null, sources, null);
-        var first = (PostgreSource)await Restore(layers, "first",
-            """{"source":"sharedSource","sourceTable":"roads","sourceSRID":4326,"definitionFilter":"id > 10"}""");
-        var second = (PostgreSource)await Restore(layers, "second",
-            """{"source":"sharedSource","sourceTable":"rivers","sourceSRID":3857}""");
-        Assert.Equal("roads", first.Table);
-        Assert.Equal(4326, first.Srid);
-        Assert.Equal("active = true AND id > 10", first.Where);
-        Assert.Equal("rivers", second.Table);
-        Assert.Equal(3857, second.Srid);
-        Assert.Equal("active = true", second.Where);
-        Assert.Equal(first.ProfileId, second.ProfileId);
-        Assert.Equal(first.ConnectionString, second.ConnectionString);
+        var model = await new ConfigurationModelStore([new SimulatedPostgreProvider()], new FixedSecretResolver())
+            .BuildAsync([config]);
+        using var sources = model.Sources;
+        var firstLayer = model.Layers["first"];
+        var secondLayer = model.Layers["second"];
+        var first = Assert.IsType<DatabaseSourceDefinition>(sources.Sources[firstLayer.DataBinding.SourceId]);
+        var second = Assert.IsType<DatabaseSourceDefinition>(sources.Sources[secondLayer.DataBinding.SourceId]);
+        Assert.Equal("roads", first.TableOrView);
+        Assert.Equal(4326, first.SourceSrid);
+        Assert.Equal("active = true AND id > 10", firstLayer.DataBinding.LegacyFixedFilter);
+        Assert.Equal("rivers", second.TableOrView);
+        Assert.Equal(3857, second.SourceSrid);
+        Assert.Equal("active = true", secondLayer.DataBinding.LegacyFixedFilter);
+        Assert.Same(sources.ResolveConnection(first.Id), sources.ResolveConnection(second.Id));
     }
 
     /// <summary>无法迁移的图层过滤及未知覆盖精确报告配置位置。</summary>
@@ -175,25 +176,67 @@ public class SourceSecurityTests
     {
         var config = JObject.Parse("""
         {
-          "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader" } },
-          "sources": { "sharedSource": { "profile": "shared", "table": "roads" } }
+          "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader", "passwordSecretRef": "test" } },
+          "sources": { "sharedSource": { "profile": "shared", "table": "roads" } },
+          "layers": { "roads": { "source":"sharedSource", "definitionFilter":"id = 1 OR 1 = 1" } }
         }
         """);
-        var sources = new SourceStore();
-        await sources.RefreshAsync([config]);
-        var layers = new LayerStore(null, null, sources, null);
-        var filterError = await Assert.ThrowsAsync<ArgumentException>(() => Restore(layers, "roads",
-            """{"source":"sharedSource","definitionFilter":"id = 1 OR 1 = 1"}"""));
-        Assert.Contains("layers.roads.definitionFilter", filterError.Message);
-        var overrideError = await Assert.ThrowsAsync<ArgumentException>(() => Restore(layers, "roads",
-            """{"source":"sharedSource","sourceUnknown":"x"}"""));
-        Assert.Contains("layers.roads.sourceUnknown", overrideError.Message);
+        var filterError = await Assert.ThrowsAsync<ModelValidationException>(() =>
+            new ConfigurationModelStore([new SimulatedPostgreProvider()], new FixedSecretResolver()).BuildAsync([config]));
+        Assert.Equal("layers.roads.definitionFilter", filterError.Path);
+        config["layers"]["roads"] = JObject.Parse("""{"source":"sharedSource","sourceUnknown":"x"}""");
+        var overrideError = await Assert.ThrowsAsync<ModelValidationException>(() =>
+            new ConfigurationModelStore([new SimulatedPostgreProvider()], new FixedSecretResolver()).BuildAsync([config]));
+        Assert.Equal("layers.roads.sourceUnknown", overrideError.Path);
     }
 
-    private static Task<ISource> Restore(LayerStore layers, string name, string configuration)
+    /// <summary>在离线测试中返回固定密钥，避免访问真实环境。</summary>
+    private sealed class FixedSecretResolver : ISecretResolver
     {
-        var method = typeof(LayerStore).GetMethod("RestoreSourceAsync", BindingFlags.Instance | BindingFlags.NonPublic);
-        return (Task<ISource>)method.Invoke(layers, [null, name, JObject.Parse(configuration)]);
+        /// <inheritdoc />
+        public Task<string> ResolveAsync(string secretRef, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult("test");
+        }
+    }
+
+    /// <summary>离线发现受控字段并复用生产 PostGIS 固定过滤校验。</summary>
+    private sealed class SimulatedPostgreProvider : ISourceProvider, IDisposable
+    {
+        private readonly PostgreSourceProvider _validator = new();
+        /// <inheritdoc />
+        public string ProviderId => "postgis";
+        /// <inheritdoc />
+        public SourceDataKind DataKind => SourceDataKind.Vector;
+        /// <inheritdoc />
+        public bool SupportsSourceProperties => true;
+        /// <inheritdoc />
+        public bool SupportsLegacyFixedFilter => true;
+        /// <inheritdoc />
+        public void ValidateLegacyFixedFilter(string filter, SourceInfo info) =>
+            _validator.ValidateLegacyFixedFilter(filter, info);
+        /// <inheritdoc />
+        public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var source = (DatabaseSourceDefinition)definition;
+            return Task.FromResult(new SourceInfo
+            {
+                Format = "postgis",
+                Srid = source.SourceSrid ?? 4326,
+                Fields = ImmutableArray.Create(
+                    new SourceField { Name = "id", Type = "int4", Readable = true },
+                    new SourceField { Name = "name", Type = "text", Readable = true },
+                    new SourceField { Name = "active", Type = "bool", Readable = true })
+            });
+        }
+        /// <inheritdoc />
+        public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info, SourceOpenContext context,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+        /// <inheritdoc />
+        public void Dispose() => _validator.Dispose();
     }
 
     /// <summary>目录穿越与目录内指向外部的符号链接均被拒绝。</summary>

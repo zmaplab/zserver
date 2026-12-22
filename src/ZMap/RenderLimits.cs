@@ -1,7 +1,7 @@
 namespace ZMap;
 
 /// <summary>
-/// 单次图片渲染的尺寸上限。请求参数校验和 <see cref="Map"/> 直接调用共用同一组限制，
+/// 单次图片渲染的尺寸上限。请求参数校验和渲染请求验证共用同一组限制，
 /// 避免通过非 HTTP 入口创建超大画布或让 WMS 参数校验与渲染层结论不一致。
 /// </summary>
 public static class RenderLimits

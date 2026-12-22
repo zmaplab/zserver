@@ -6,12 +6,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using ZMap;
-using ZMap.Ogc.Wms;
-using ZMap.Ogc.Wmts;
 using ZMap.Rendering;
 using ZMap.Renderer.SkiaSharp;
-using ZMap.Store;
 using ZServer.Rendering;
 using ZServer.Runtime;
 using ZServer.Store;
@@ -67,24 +63,11 @@ public static class ServiceCollectionExtensions
             }
         }
 
-        // 配置的存储
-        serviceCollection.TryAddScoped<ILayerStore, LayerStore>();
-        serviceCollection.TryAddScoped<IResourceGroupStore, ResourceGroupStore>();
-        serviceCollection.TryAddScoped<ISourceStore, SourceStore>();
-        serviceCollection.TryAddScoped<IGridSetStore, GridSetStore>();
-        serviceCollection.TryAddScoped<IStyleGroupStore, StyleGroupStore>();
-        serviceCollection.TryAddScoped<IStyleRuleStore, StyleRuleStore>();
-        serviceCollection.TryAddScoped<ILayerGroupStore, LayerGroupStore>();
-        serviceCollection.TryAddScoped<ISldStore, SldStore>();
-        serviceCollection.TryAddSingleton<ConfigurationSnapshots>();
+        // 生产配置刷新使用 RuntimeSnapshots；旧快照仅由兼容调用方显式注册。
         serviceCollection.TryAddSingleton<RefreshConfigService>();
         serviceCollection.AddHostedService(provider => provider.GetRequiredService<RefreshConfigService>());
         serviceCollection.AddHostedService<PreloadService>();
-        serviceCollection.TryAddScoped<ILayerQueryService, LayerQueryService>();
-        serviceCollection.TryAddScoped<WmsService>();
-        serviceCollection.TryAddScoped<WmtsService>();
-        serviceCollection.TryAddScoped<IImageRenderBackend>(provider =>
-            new SkiaImageRenderBackend(provider.GetRequiredService<IGraphicsServiceProvider>()));
+        serviceCollection.TryAddScoped<IImageRenderBackend, SkiaImageRenderBackend>();
         serviceCollection.TryAddScoped<RenderService>();
         serviceCollection.TryAddScoped<RuntimeWmsRenderService>();
         serviceCollection.TryAddScoped<RuntimeWmsFeatureInfoService>();
@@ -93,11 +76,5 @@ public static class ServiceCollectionExtensions
         serviceCollection.AddHttpClient("ZServer.RemoteWmts")
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         return new ZServerBuilder(serviceCollection);
-    }
-
-    public static ZServerBuilder AddSkiaSharpRenderer(this ZServerBuilder serverBuilder)
-    {
-        serverBuilder.Services.AddSkiaSharp();
-        return serverBuilder;
     }
 }

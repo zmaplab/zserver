@@ -3,8 +3,11 @@ using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using ZMap.Infrastructure;
 using ZMap.Model;
 using ZMap.Source;
+using ZMap.TileGrid;
+using ProjNet.CoordinateSystems;
 
 namespace ZMap.Source.Providers;
 
@@ -45,6 +48,9 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
         CancellationToken cancellationToken)
     {
         var remote = GetRemote(definition);
+        if (remote.MatrixSet != null && string.IsNullOrWhiteSpace(remote.MatrixSet))
+            throw new ModelValidationException($"sources.{remote.Id}.matrixSet", "invalid",
+                "configured matrix set must not be empty.");
         if (remote.Protocol != RemoteSourceProtocol.Wmts)
         {
             throw new NotSupportedException("Only WMTS remote sources are supported in the first version.");
@@ -52,6 +58,17 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
 
         ValidateEndpointPolicy(context?.RemoteEndpoint);
         var url = BuildUrlTemplate(remote, context);
+        var urlMatrixSet = ReadUrlParameter(url, remote.Id, "TILEMATRIXSET");
+        if (!string.IsNullOrWhiteSpace(remote.Url) && urlMatrixSet == null)
+            throw new ModelValidationException($"sources.{remote.Id}.url", "unsupported",
+                "legacy WMTS URLs must specify a fixed TILEMATRIXSET query parameter.");
+        if (!string.IsNullOrWhiteSpace(remote.MatrixSet) && urlMatrixSet != null &&
+            !string.Equals(remote.MatrixSet, urlMatrixSet, StringComparison.Ordinal))
+            throw new ModelValidationException($"sources.{remote.Id}.url", "invalid",
+                "URL matrix set conflicts with the configured matrix set.");
+        ValidateUrlParameter(url, remote, "LAYER", remote.Layer, StringComparison.Ordinal);
+        ValidateUrlParameter(url, remote, "STYLE", remote.Style, StringComparison.Ordinal);
+        ValidateUrlParameter(url, remote, "FORMAT", remote.Format, StringComparison.OrdinalIgnoreCase);
         if (context?.HttpClientFactory == null)
         {
             throw new ArgumentException("WMTS provider requires an IHttpClientFactory.", nameof(context));
@@ -63,12 +80,18 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
             AllowedEndpoints = context.AllowedRemoteEndpoints.IsDefaultOrEmpty
                 ? []
                 : context.AllowedRemoteEndpoints.ToArray(),
-            HttpClientFactory = context.HttpClientFactory
+            HttpClientFactory = context.HttpClientFactory,
+            CapabilityGridParser = xml => ParseCapabilityGrid(xml, remote, urlMatrixSet)
         };
         try
         {
             source.ValidateDefinition(false);
             await source.LoadAsync(cancellationToken);
+            var requestedMatrixSet = remote.MatrixSet ?? urlMatrixSet;
+            if (!string.IsNullOrWhiteSpace(requestedMatrixSet) &&
+                !string.Equals(requestedMatrixSet, source.GridSet?.Name, StringComparison.Ordinal))
+                throw new ModelValidationException($"sources.{remote.Id}.{(remote.MatrixSet == null ? "url" : "matrixSet")}", "unsupported",
+                    "configured matrix set does not match the capability metadata selected by this provider.");
             AddPrototype(definition.Id, source);
             return new SourceInfo
             {
@@ -81,7 +104,7 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
         }
         catch
         {
-            source.Dispose();
+            ResourceDisposal.DisposeSafely(source);
             throw;
         }
     }
@@ -102,7 +125,7 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(info);
-        RemoteWmtsSource prototype;
+        RemoteWmtsSource clone;
         lock (_sync)
         {
             if (_disposed != 0)
@@ -110,13 +133,14 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
                 throw new ObjectDisposedException(nameof(WmtsSourceProvider));
             }
 
-            if (!_prototypes.TryGetValue(definition.Id, out prototype))
+            if (!_prototypes.TryGetValue(definition.Id, out var prototype))
             {
                 throw new ArgumentException($"Source '{definition.Id}' was not discovered.", nameof(definition));
             }
+            // 克隆引用必须在锁内取得，避免原型同时被替换或释放。
+            clone = prototype.Clone();
         }
 
-        var clone = (RemoteWmtsSource)prototype.Clone();
         return Task.FromResult<ISourceReader>(new WmtsTileReader(clone, info));
     }
 
@@ -134,7 +158,7 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
         {
             foreach (var prototype in _prototypes.Values)
             {
-                prototype.Dispose();
+                ResourceDisposal.DisposeSafely(prototype);
             }
 
             _prototypes.Clear();
@@ -167,6 +191,19 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
                    nameof(definition));
     }
 
+    private static (GridSet GridSet, CoordinateSystem CoordinateSystem, Envelope Extent) ParseCapabilityGrid(
+        string xml, RemoteSourceDefinition remote, string urlMatrixSet)
+    {
+        try { return WmtsCapabilityGrid.Parse(xml, remote.Id, remote.Layer, remote.MatrixSet ?? urlMatrixSet,
+            remote.Style, remote.Format); }
+        catch (ModelValidationException exception) when (remote.MatrixSet == null &&
+            exception.Path == $"sources.{remote.Id}.matrixSet")
+        {
+            throw new ModelValidationException($"sources.{remote.Id}.url", exception.Code,
+                "the matrix set selected by the URL is missing, ambiguous, or unsupported.");
+        }
+    }
+
     private static void ValidateEndpointPolicy(RemoteEndpointProfileDefinition endpoint)
     {
         if (endpoint == null)
@@ -189,11 +226,12 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
     {
         if (!string.IsNullOrWhiteSpace(remote.Url))
         {
-            ValidateLegacyEndpoint(remote.Url);
-            return remote.Url
+            var template = remote.Url
                 .Replace("{z}", "{0}", StringComparison.OrdinalIgnoreCase)
                 .Replace("{y}", "{1}", StringComparison.OrdinalIgnoreCase)
                 .Replace("{x}", "{2}", StringComparison.OrdinalIgnoreCase);
+            ValidateLegacyEndpoint(template);
+            return template;
         }
 
         var endpoint = context?.RemoteEndpoint
@@ -210,6 +248,36 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
         AppendParameter(builder, "FORMAT", remote.Format);
         builder.Append("&TILECOL={2}&TILEROW={1}&TILEMATRIX={0}");
         return builder.ToString();
+    }
+
+    // 查询参数可能重复或包含转义字符；明确拒绝歧义和动态矩阵集，避免校验与实际请求不一致。
+    private static string ReadUrlParameter(string template, string sourceId, string parameter)
+    {
+        if (!Uri.TryCreate(template, UriKind.Absolute, out var uri))
+            throw new ModelValidationException($"sources.{sourceId}.url", "invalid", "remote URL is invalid.");
+        string result = null;
+        foreach (var component in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pair = component.Split('=', 2);
+            var key = Uri.UnescapeDataString(pair[0].Replace('+', ' '));
+            if (!string.Equals(key, parameter, StringComparison.OrdinalIgnoreCase)) continue;
+            var value = pair.Length == 2 ? Uri.UnescapeDataString(pair[1].Replace('+', ' ')) : string.Empty;
+            if (result != null || string.IsNullOrWhiteSpace(value) || value.Contains('{') || value.Contains('}'))
+                throw new ModelValidationException($"sources.{sourceId}.url", "invalid",
+                    "URL must specify each checked parameter once with a fixed, nonempty value.");
+            result = value;
+        }
+        return result;
+    }
+
+    private static void ValidateUrlParameter(string template, RemoteSourceDefinition remote, string parameter,
+        string configured, StringComparison comparison)
+    {
+        var actual = ReadUrlParameter(template, remote.Id, parameter);
+        if (string.IsNullOrWhiteSpace(configured)) return;
+        if (actual == null || !string.Equals(actual, configured, comparison))
+            throw new ModelValidationException($"sources.{remote.Id}.url", "unsupported",
+                $"URL must contain the configured {parameter} value.");
     }
 
     private static void AppendParameter(StringBuilder builder, string name, string value)
@@ -242,7 +310,7 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
         return name.Length == 0 || name is "." or ".." ? "wmts" : name;
     }
 
-    private sealed class WmtsTileReader : ITileReader
+    private sealed class WmtsTileReader : ISpatialTileReader
     {
         private readonly RemoteWmtsSource _source;
         private int _disposed;
@@ -254,6 +322,12 @@ public sealed class WmtsSourceProvider : ISourceProvider, IDisposable
         }
 
         public SourceInfo Info { get; }
+
+        /// <summary>获取当前远端 Reader 持有的源瓦片网格。</summary>
+        public GridSet GridSet => _source.GridSet;
+
+        /// <summary>获取远端 WMTS 数据源使用的坐标系。</summary>
+        public CoordinateSystem CoordinateSystem => _source.CoordinateSystem;
 
         public Task<ImageData> ReadAsync(TileReadRequest request, CancellationToken cancellationToken)
         {

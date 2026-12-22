@@ -15,7 +15,7 @@ public class LineStyleTests : BaseTests
     {
         var data = GetFeatures();
 
-        var style = new LineStyle
+        var style = new LineSymbolizer
         {
             Opacity = CSharpExpressionV2.Create<float?>("1"),
             Width = CSharpExpressionV2.Create<int?>("2"),
@@ -49,7 +49,7 @@ public class LineStyleTests : BaseTests
         var data = GetFeatures("multiline.json");
         var e = data[0].Geometry.EnvelopeInternal;
         var envelope = new Envelope(e.MinX - 0.01, e.MaxX + 0.01, e.MinY - 0.01, e.MaxY + 0.01);
-        var style = new LineStyle
+        var style = new LineSymbolizer
         {
             Opacity = CSharpExpressionV2.Create<float?>("1"),
             Width = CSharpExpressionV2.Create<int?>("2"),
@@ -82,7 +82,7 @@ public class LineStyleTests : BaseTests
     {
         var data = GetFeatures();
 
-        var style = new LineStyle
+        var style = new LineSymbolizer
         {
             Opacity = CSharpExpressionV2.Create<float?>("1"),
             Width = CSharpExpressionV2.Create<int?>("2"),
@@ -115,7 +115,7 @@ public class LineStyleTests : BaseTests
     {
         var data = GetFeatures();
 
-        var style = new LineStyle
+        var style = new LineSymbolizer
         {
             Opacity = CSharpExpressionV2.Create<float?>("1"),
             Width = CSharpExpressionV2.Create<int?>("2"),

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +12,8 @@ using ZMap.Model;
 using ZMap.Source;
 using ZServer.Secrets;
 using ZServer.Store;
+using ZServer.Model;
+using ZServer.Runtime;
 
 namespace ZServer.Tests;
 
@@ -19,6 +22,301 @@ namespace ZServer.Tests;
 /// </summary>
 public class SourceCatalogTests
 {
+    /// <summary>支持批量发现的 Provider 按同一连接档案合并请求，目录仍按源标识保存结果。</summary>
+    [Fact]
+    public async Task BatchProviderDiscoversSameProfileAsOneRequest()
+    {
+        using var provider = new BatchFakeProvider();
+        using var catalog = await CreateStore(provider).BuildAsync([Parse("""
+            {
+              "connectionProfiles": {
+                "db": { "provider": "postgis", "host": "db", "database": "maps",
+                        "username": "reader", "passwordSecretRef": "db-password" }
+              },
+              "sources": {
+                "roads": { "provider": "postgis", "profile": "db", "tableOrView": "roads" },
+                "buildings": { "provider": "postgis", "profile": "db", "tableOrView": "buildings" }
+              }
+            }
+            """)]);
+
+        Assert.Equal(1, provider.BatchCalls);
+        Assert.Equal(0, provider.SingleCalls);
+        Assert.Equal(["roads", "buildings"], provider.BatchIds);
+        Assert.Equal(4326, catalog.SourceInfos["roads"].Srid);
+        Assert.Equal(4326, catalog.SourceInfos["buildings"].Srid);
+    }
+
+    /// <summary>批量发现错误索引映射回对应的 sources 字段路径。</summary>
+    [Fact]
+    public async Task BatchProviderErrorMapsDatasetIndexToSourcePath()
+    {
+        using var provider = new BatchFakeProvider { FailureIndex = 1 };
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() =>
+            CreateStore(provider).BuildAsync([Parse("""
+                {
+                  "connectionProfiles": {
+                    "db": { "provider": "postgis", "host": "db", "database": "maps",
+                            "username": "reader", "passwordSecretRef": "db-password" }
+                  },
+                  "sources": {
+                    "roads": { "provider": "postgis", "profile": "db", "tableOrView": "roads" },
+                    "buildings": { "provider": "postgis", "profile": "db", "tableOrView": "buildings" }
+                  }
+                }
+                """)]));
+
+        Assert.Equal("sources.buildings.Geometry", error.Path);
+    }
+
+    /// <summary>批量发现失败时保留已发布快照，并释放失败候选的数据源 Provider。</summary>
+    [Fact]
+    public async Task FailedBatchDiscoveryRetainsRuntimeSnapshot()
+    {
+        var providers = new List<BatchFakeProvider>();
+        using var snapshots = new RuntimeSnapshots(async (documents, version, cancellationToken) =>
+        {
+            var provider = new BatchFakeProvider { FailureIndex = version == 1 ? -1 : 1 };
+            providers.Add(provider);
+            var model = await new ConfigurationModelStore([provider], new FixedSecretResolver())
+                .BuildAsync(documents, cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
+        var configuration = Parse("""
+            {
+              "connectionProfiles": {
+                "db": { "provider": "postgis", "host": "db", "database": "maps",
+                        "username": "reader", "passwordSecretRef": "db-password" }
+              },
+              "sources": {
+                "roads": { "provider": "postgis", "profile": "db", "tableOrView": "roads" },
+                "buildings": { "provider": "postgis", "profile": "db", "tableOrView": "buildings" }
+              },
+              "layers": {
+                "roads": { "source": "roads" },
+                "buildings": { "source": "buildings" }
+              }
+            }
+            """);
+        await snapshots.PublishAsync([configuration]);
+        using var old = snapshots.Acquire();
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() => snapshots.PublishAsync([configuration]));
+        Assert.Equal("sources.buildings.Geometry", error.Path);
+        using var current = snapshots.Acquire();
+        Assert.Same(old.Snapshot, current.Snapshot);
+        Assert.Equal(1, providers[0].BatchCalls);
+        Assert.Equal(1, providers[1].BatchCalls);
+        Assert.Equal(["roads", "buildings"], providers[1].BatchIds);
+        Assert.Equal(0, providers[0].DisposeCount);
+        Assert.Equal(1, providers[1].DisposeCount);
+    }
+
+    /// <summary>刷新期间的图层选择继续使用其租约内的数据源，后续请求使用新版本。</summary>
+    [Fact]
+    public async Task InFlightRuntimeQueryUsesOriginalSource()
+    {
+        var providers = new List<BatchFakeProvider>();
+        using var snapshots = new RuntimeSnapshots(async (documents, version, cancellationToken) =>
+        {
+            var provider = new BatchFakeProvider();
+            providers.Add(provider);
+            var model = await new ConfigurationModelStore([provider], new FixedSecretResolver())
+                .BuildAsync(documents, cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
+        var original = Parse("""
+            {"sources":{"roads":{"provider":"postgis",
+              "connectionString":"Host=db;Database=maps;Username=reader","tableOrView":"old_data"}},
+             "layers":{"roads":{"source":"roads"}}}
+            """);
+        await snapshots.PublishAsync([original]);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var request = Task.Run(async () =>
+        {
+            using var lease = snapshots.Acquire();
+            entered.SetResult();
+            await release.Task;
+            var result = await new RuntimeLayerQueryService(lease.Snapshot).SelectAsync(["roads"], ServiceType.WMS);
+            return Assert.IsType<DatabaseSourceDefinition>(Assert.Single(result.Selections).Layer.SourceDefinition).TableOrView;
+        });
+        await entered.Task;
+        var replacement = (JObject)original.DeepClone();
+        replacement["sources"]["roads"]["tableOrView"] = "new_data";
+        await snapshots.PublishAsync([replacement]);
+        using (var current = snapshots.Acquire())
+        {
+            var result = await new RuntimeLayerQueryService(current.Snapshot).SelectAsync(["roads"], ServiceType.WMS);
+            Assert.Equal("new_data", Assert.IsType<DatabaseSourceDefinition>(
+                Assert.Single(result.Selections).Layer.SourceDefinition).TableOrView);
+        }
+        Assert.Equal(0, providers[0].DisposeCount);
+        release.SetResult();
+        Assert.Equal("old_data", await request);
+        Assert.Equal(1, providers[0].DisposeCount);
+    }
+
+    /// <summary>旧版限定和未限定成员保留顺序、重复成员及各图层的资源组。</summary>
+    [Fact]
+    public async Task RuntimeGroupResolvesLegacyQualifiedMembers()
+    {
+        using var snapshots = CreateGroupSnapshots(new List<BatchFakeProvider>());
+        await snapshots.PublishAsync([LegacyGroupConfiguration()]);
+        using var lease = snapshots.Acquire();
+        var group = lease.Snapshot.Groups["composite"];
+        Assert.Equal("owner", group.ResourceGroup.Name);
+        Assert.Collection(group.Layers,
+            layer => { Assert.Equal("foreign", layer.Name); Assert.Equal("other", layer.ResourceGroup.Name); Assert.Equal("other-id", layer.AuthorizationResourceId); },
+            layer => { Assert.Equal("foreign", layer.Name); Assert.Equal("other", layer.ResourceGroup.Name); Assert.Equal("other-id", layer.AuthorizationResourceId); },
+            layer => { Assert.Equal("free", layer.Name); Assert.Null(layer.ResourceGroup); Assert.Equal("free", layer.AuthorizationResourceId); },
+            layer => { Assert.Equal("local", layer.Name); Assert.Equal("owner", layer.ResourceGroup.Name); Assert.Equal("owner-id", layer.AuthorizationResourceId); });
+    }
+
+    /// <summary>授权使用旧资源组标识；无组或无标识时使用图层名称。</summary>
+    [Fact]
+    public async Task RuntimeAuthorizationUsesLegacyResourceIdentifiers()
+    {
+        using var snapshots = CreateGroupSnapshots(new List<BatchFakeProvider>());
+        var configuration = LegacyGroupConfiguration();
+        configuration["resourceGroups"]["idless"] = new JObject();
+        configuration["layers"]["plain"] = JObject.Parse("""{"resourceGroup":"idless","source":"source"}""");
+        await snapshots.PublishAsync([configuration]);
+        using var lease = snapshots.Acquire();
+        var checkedIds = new List<string>();
+        var query = new RuntimeLayerQueryService(lease.Snapshot, (kind, id) =>
+        {
+            checkedIds.Add(id);
+            return Task.FromResult(id is "other-id" or "free" or "plain");
+        });
+        var result = await query.SelectAsync(["other:foreign", "free", "idless:plain"], ServiceType.WMS);
+        Assert.Equal(3, result.Selections.Length);
+        Assert.Equal(["other-id", "free", "plain"], checkedIds);
+        await Assert.ThrowsAsync<RuntimeSelectionException>(() => query.SelectAsync(["owner:local"], ServiceType.WMS));
+        Assert.Equal("owner-id", checkedIds[^1]);
+    }
+
+    /// <summary>旧版错误成员引用按组字段报错，释放候选并保留健康快照。</summary>
+    /// <param name="reference">不存在或资源组不匹配的成员引用。</param>
+    [Theory]
+    [InlineData("other:local")]
+    [InlineData("owner:free")]
+    [InlineData("default:free")]
+    [InlineData("missing")]
+    [InlineData("unknown:foreign")]
+    [InlineData("other:foreign:extra")]
+    public async Task InvalidRuntimeGroupReferenceRetainsSnapshot(string reference)
+    {
+        var providers = new List<BatchFakeProvider>();
+        using var snapshots = CreateGroupSnapshots(providers);
+        await snapshots.PublishAsync([LegacyGroupConfiguration()]);
+        using var old = snapshots.Acquire();
+        var candidate = LegacyGroupConfiguration();
+        candidate["layerGroups"]["composite"]["layers"] = new JArray(reference);
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() => snapshots.PublishAsync([candidate]));
+        Assert.Equal("layerGroups.composite.layers", error.Path);
+        using var current = snapshots.Acquire();
+        Assert.Same(old.Snapshot, current.Snapshot);
+        Assert.Equal(0, providers[0].DisposeCount);
+        Assert.Equal(1, providers[1].DisposeCount);
+    }
+
+    /// <summary>跨文档的重复图层名称拒绝候选，保留当前快照并释放候选资源。</summary>
+    [Fact]
+    public async Task DuplicateRuntimeLayerNameRetainsSnapshot()
+    {
+        var providers = new List<BatchFakeProvider>();
+        using var snapshots = CreateGroupSnapshots(providers);
+        var configuration = LegacyGroupConfiguration();
+        await snapshots.PublishAsync([configuration]);
+        using var old = snapshots.Acquire();
+        var duplicate = Parse("""{"layers":{"local":{"resourceGroup":"other","source":"source"}}}""");
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() =>
+            snapshots.PublishAsync([configuration, duplicate]));
+        Assert.Equal("layers.local", error.Path);
+        using var current = snapshots.Acquire();
+        Assert.Same(old.Snapshot, current.Snapshot);
+        Assert.Equal(0, providers[0].DisposeCount);
+        Assert.Equal(1, providers[1].DisposeCount);
+    }
+
+    private static RuntimeSnapshots CreateGroupSnapshots(List<BatchFakeProvider> providers)
+    {
+        return new RuntimeSnapshots(async (documents, version, cancellationToken) =>
+        {
+            var provider = new BatchFakeProvider();
+            providers.Add(provider);
+            var model = await new ConfigurationModelStore([provider], new FixedSecretResolver())
+                .BuildAsync(documents, cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
+    }
+
+    private static JObject LegacyGroupConfiguration() => Parse("""
+        {
+          "resourceGroups":{"owner":{"id":"owner-id"},"other":{"id":"other-id"}},
+          "sources":{"source":{"provider":"postgis",
+            "connectionString":"Host=db;Database=maps;Username=reader","tableOrView":"roads"}},
+          "layers":{"local":{"resourceGroup":"owner","source":"source"},
+            "foreign":{"resourceGroup":"other","source":"source"},"free":{"source":"source"}},
+          "layerGroups":{"composite":{"resourceGroup":"owner",
+            "layers":["other:foreign","foreign","free","owner:local"]}}
+        }
+        """);
+
+    /// <summary>批量元数据缺少 SRID 时保留显式配置，冲突时拒绝发布。</summary>
+    /// <param name="discovered">发现的 SRID；零表示未发现。</param>
+    /// <param name="valid">是否应成功构建数据源目录。</param>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(3857, true)]
+    [InlineData(4326, false)]
+    public async Task BatchDiscoveryRespectsConfiguredSrid(int discovered, bool valid)
+    {
+        using var provider = new BatchFakeProvider { Srid = discovered == 0 ? null : discovered };
+        var document = Parse("""
+            {"sources":{"roads":{"provider":"postgis",
+              "connectionString":"Host=db;Database=maps;Username=reader",
+              "tableOrView":"roads","sourceSrid":3857}}}
+            """);
+        if (!valid)
+        {
+            var error = await Assert.ThrowsAsync<ModelValidationException>(() => CreateStore(provider).BuildAsync([document]));
+            Assert.Equal("sources.roads.sourceSrid", error.Path);
+            return;
+        }
+        using var catalog = await CreateStore(provider).BuildAsync([document]);
+        Assert.Equal(3857, catalog.SourceInfos["roads"].Srid);
+    }
+
+    /// <summary>批量 Provider 失败时不暴露异常中的连接凭据，取消信号保持原样。</summary>
+    [Fact]
+    public async Task BatchDiscoverySanitizesFailuresAndPreservesCancellation()
+    {
+        var document = Parse("""
+            {"sources":{"roads":{"provider":"postgis",
+              "connectionString":"Host=db;Database=maps;Username=reader",
+              "tableOrView":"roads"}}}
+            """);
+        using var provider = new BatchFakeProvider { Failure = new InvalidOperationException("password=secret") };
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() => CreateStore(provider).BuildAsync([document]));
+        Assert.Equal("sources.roads", error.Path);
+        Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
+        provider.Failure = new OperationCanceledException();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateStore(provider).BuildAsync([document]));
+    }
+
+    /// <summary>批量 Provider 未返回结果时在源字段路径拒绝候选。</summary>
+    [Fact]
+    public async Task BatchDiscoveryRejectsNullResults()
+    {
+        using var provider = new BatchFakeProvider { ReturnNull = true };
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() => CreateStore(provider).BuildAsync([Parse("""
+            {"sources":{"roads":{"provider":"postgis",
+              "connectionString":"Host=db;Database=maps;Username=reader","tableOrView":"roads"}}}
+            """)]));
+        Assert.Equal("sources.roads", error.Path);
+    }
+
     /// <summary>同一档案下的多个数据集共享一个解析连接，不同档案不误共享。</summary>
     [Fact]
     public async Task SharesConnectionIdentityPerProfile()
@@ -212,6 +510,7 @@ public class SourceCatalogTests
         ]);
         var context = catalog.CreateOpenContext("remote");
         Assert.Equal("ep1", context.RemoteEndpoint.Id);
+        Assert.Same(context.RemoteEndpoint, provider.DiscoveryEndpoint);
         Assert.Single(catalog.RemoteEndpointProfiles);
     }
 
@@ -288,11 +587,13 @@ public class SourceCatalogTests
     {
         public string ProviderId => providerId;
         public SourceDataKind DataKind => dataKind;
+        public RemoteEndpointProfileDefinition DiscoveryEndpoint { get; private set; }
 
         public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            DiscoveryEndpoint = context?.RemoteEndpoint;
             if (definition is FileSourceDefinition file)
             {
                 context?.FilePolicy?.Validate(file.Uri);
@@ -320,6 +621,54 @@ public class SourceCatalogTests
 
         public void Dispose()
         {
+        }
+    }
+
+    private sealed class BatchFakeProvider : ISourceProvider, IBatchSourceProvider, IDisposable
+    {
+        public string ProviderId => "postgis";
+        public SourceDataKind DataKind => SourceDataKind.Vector;
+        public int BatchCalls { get; private set; }
+        public int SingleCalls { get; private set; }
+        public List<string> BatchIds { get; } = [];
+        public int FailureIndex { get; set; } = -1;
+        public int? Srid { get; set; } = 4326;
+        public Exception Failure { get; set; }
+        public bool ReturnNull { get; set; }
+        public int DisposeCount { get; private set; }
+
+        public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
+            CancellationToken cancellationToken)
+        {
+            SingleCalls++;
+            return Task.FromResult(new SourceInfo { Srid = 4326, Format = "postgis" });
+        }
+
+        public Task<IReadOnlyDictionary<string, SourceInfo>> DiscoverBatchAsync(
+            IReadOnlyList<SourceDiscoveryRequest> requests, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Failure != null) throw Failure;
+            BatchCalls++;
+            foreach (var request in requests)
+                BatchIds.Add(request.SourceId);
+            if (FailureIndex >= 0)
+                throw new DatasetValidationException(FailureIndex, "Geometry", "Simulated invalid geometry.");
+            if (ReturnNull)
+                return Task.FromResult<IReadOnlyDictionary<string, SourceInfo>>(null);
+            return Task.FromResult<IReadOnlyDictionary<string, SourceInfo>>(
+                requests.ToDictionary(request => request.SourceId,
+                    _ => new SourceInfo { Srid = Srid, Format = "postgis" },
+                    StringComparer.Ordinal));
+        }
+
+        public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info,
+            SourceOpenContext context, CancellationToken cancellationToken)
+            => Task.FromResult<ISourceReader>(new FakeReader(info));
+
+        public void Dispose()
+        {
+            DisposeCount++;
         }
     }
 

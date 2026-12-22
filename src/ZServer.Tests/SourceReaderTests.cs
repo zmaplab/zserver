@@ -43,6 +43,11 @@ public class SourceReaderTests
         Assert.NotNull(image);
         Assert.False(image.IsEmpty);
 
+        // 已打开 Reader 持有旧文件快照，原型替换及 Provider 释放不能使其失效。
+        await provider.DiscoverAsync(source, catalog.CreateOpenContext("tiny"), CancellationToken.None);
+        provider.Dispose();
+        var retained = await tileReader.ReadAsync(new TileReadRequest("0", "0", 0, 0, "png"), CancellationToken.None);
+        Assert.False(retained.IsEmpty);
         await reader.DisposeAsync();
         await reader.DisposeAsync();
     }
@@ -76,6 +81,11 @@ public class SourceReaderTests
         var counts = await Task.WhenAll(CountAsync(first, extent), CountAsync(second, extent));
         Assert.True(counts[0] > 0);
         Assert.Equal(counts[0], counts[1]);
+        Assert.NotSame(first, second);
+        await first.DisposeAsync();
+        await provider.DiscoverAsync(source, catalog.CreateOpenContext("osm"), CancellationToken.None);
+        provider.Dispose();
+        Assert.Equal(counts[1], await CountAsync(second, extent));
     }
 
     /// <summary>ShapeFile Reader 拒绝未校验的请求过滤。</summary>

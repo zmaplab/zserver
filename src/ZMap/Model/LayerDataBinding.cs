@@ -61,6 +61,9 @@ public sealed record LayerDataBinding
     /// </summary>
     public string DefinitionFilter { get; init; }
 
+    /// <summary>旧 JSON 中待 Provider 验证并参数化的固定过滤；请求不能覆盖该限制。</summary>
+    public string LegacyFixedFilter { get; init; }
+
     /// <summary>
     /// 字段白名单；无空项、无重复，可为空集合；首版只用于输出裁剪。
     /// </summary>

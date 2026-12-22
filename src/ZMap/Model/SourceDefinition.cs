@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace ZMap.Model;
 
 /// <summary>
@@ -48,6 +50,9 @@ public sealed record DatabaseSourceDefinition : SourceDefinition
     /// 要素 ID 列名；可为空。
     /// </summary>
     public string IdColumn { get; init; }
+
+    /// <summary>数据源可读取的属性列；空集合保持旧版全部列语义。</summary>
+    public ImmutableArray<string> Properties { get; init; } = ImmutableArray<string>.Empty;
 
     /// <summary>
     /// 显式源 SRID；为 null 表示由 Provider 发现，非 null 时必须大于零且与发现结果一致。

@@ -223,6 +223,18 @@ public static class ModelValidation
                 ValidateOptionalText(database.Schema, $"{path}.schema");
                 ValidateOptionalText(database.GeometryColumn, $"{path}.geometryColumn");
                 ValidateOptionalText(database.IdColumn, $"{path}.idColumn");
+                if (database.Properties.IsDefault)
+                    throw Error($"{path}.properties", "required", "source properties must be initialized.");
+                if (!database.Properties.IsEmpty)
+                {
+                    Required(database.IdColumn, path, "idColumn");
+                    var properties = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var property in database.Properties)
+                    {
+                        if (string.IsNullOrWhiteSpace(property) || !properties.Add(property))
+                            throw Error($"{path}.properties", "invalid", "source properties must be nonempty and unique.");
+                    }
+                }
                 ValidateSourceSrid(database.SourceSrid, path);
                 break;
 

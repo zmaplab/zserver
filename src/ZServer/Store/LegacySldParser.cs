@@ -1,10 +1,8 @@
-using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Globalization;
 using Newtonsoft.Json.Linq;
 using ZMap.SLD;
@@ -12,46 +10,27 @@ using ZMap.Style;
 
 namespace ZServer.Store;
 
-public class SldStore : ISldStore
+/// <summary>同一 SLD 文档的图层绑定及有序规则，供候选构建阶段使用。</summary>
+/// <param name="LayerName">SLD 命名图层；无命名图层时为空。</param>
+/// <param name="Rules">供运行时候选使用的有序规则。</param>
+internal sealed record ParsedSld(
+    string LayerName,
+    ImmutableArray<StyleRule> Rules);
+
+/// <summary>将已捕获的旧版 SLD 文件解析为运行时规则。</summary>
+internal static class LegacySldParser
 {
-    private ConcurrentDictionary<string, List<StyleGroup>> _cache = new();
-    private readonly string _directory;
-
-    /// <summary>创建 SLD 存储，默认从工作目录下的 sld 目录加载。</summary>
-    /// <param name="directory">SLD 文件所在目录，不能为空。</param>
-    /// <exception cref="ArgumentException">目录为空。</exception>
-    public SldStore(string directory = "sld")
+    /// <summary>解析并校验一批捕获的 SLD 文档，不修改已发布状态。</summary>
+    /// <param name="files">文件名及对应的非空 SLD 内容。</param>
+    /// <returns>以 SLD 名称索引的完整规则集合。</returns>
+    /// <exception cref="ArgumentNullException">文件集合为 null。</exception>
+    /// <exception cref="ArgumentException">文档中的静态样式参数无效。</exception>
+    /// <exception cref="InvalidOperationException">文档格式或名称不合法。</exception>
+    /// <exception cref="NotSupportedException">文档使用了不支持的样式功能。</exception>
+    internal static Dictionary<string, ParsedSld> Parse(IReadOnlyDictionary<string, byte[]> files)
     {
-        _directory = !string.IsNullOrWhiteSpace(directory)
-            ? directory : throw new ArgumentException("SLD directory cannot be empty.", nameof(directory));
-    }
-
-    public Task<List<StyleGroup>> FindAsync(string name)
-    {
-        var result = Volatile.Read(ref _cache).GetValueOrDefault(name);
-        return Task.FromResult(result);
-    }
-
-    public Task RefreshAsync(List<JObject> configurations)
-    {
-        return RefreshCaptured(CaptureFiles());
-    }
-
-    internal IReadOnlyDictionary<string, byte[]> CaptureFiles()
-    {
-        var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        if (!Directory.Exists(_directory))
-        {
-            return files;
-        }
-        foreach (var file in Directory.GetFiles(_directory))
-            files.Add(Path.GetFileName(file), File.ReadAllBytes(file));
-        return files;
-    }
-
-    internal Task RefreshCaptured(IReadOnlyDictionary<string, byte[]> files)
-    {
-        var next = new ConcurrentDictionary<string, List<StyleGroup>>();
+        ArgumentNullException.ThrowIfNull(files);
+        var next = new Dictionary<string, ParsedSld>(StringComparer.Ordinal);
         foreach (var file in files)
         {
             using var stream = new MemoryStream(file.Value, writable: false);
@@ -64,7 +43,7 @@ public class SldStore : ISldStore
             {
                 if (string.IsNullOrWhiteSpace(namedLayer.Name))
                     throw new InvalidOperationException($"SLD '{sld.Name}' has an empty NamedLayer name.");
-                foreach (var rule in visitor.StyleGroups)
+                foreach (var rule in visitor.StyleRules)
                     rule.SldLayerName = namedLayer.Name;
                 layerName = namedLayer.Name;
             }
@@ -74,12 +53,11 @@ public class SldStore : ISldStore
                 continue;
             }
 
-            if (!next.TryAdd(sld.Name, new SldStyleGroups(layerName, visitor.StyleGroups)))
+            var rules = visitor.StyleRules.ToImmutableArray();
+            if (!next.TryAdd(sld.Name, new ParsedSld(layerName, rules)))
                 throw new InvalidOperationException($"Duplicate SLD name '{sld.Name}'.");
         }
-        Volatile.Write(ref _cache, next);
-
-        return Task.CompletedTask;
+        return next;
     }
 
     // 仅转换有静态文本的 SLD 参数；无法正确构建的嵌套表达式明确拒绝。
@@ -149,7 +127,7 @@ public class SldStore : ISldStore
             else
                 properties[name] = text;
         }
-        StyleGroupStore.ValidateConstantProperties(properties, stroke ? "line" : "fill");
+        LegacyStyleJsonParser.ValidateConstantProperties(properties, stroke ? "line" : "fill");
     }
 
     private static void ValidateTextSize(NamedParameter[] font)
@@ -162,43 +140,8 @@ public class SldStore : ISldStore
                 throw new NotSupportedException("SLD font-size must contain a text value.");
             var text = string.Concat(parameter.Text).Trim();
             parameter.Text = [text];
-            StyleGroupStore.ValidateConstantProperties(new JObject { ["size"] = text }, "text");
+            LegacyStyleJsonParser.ValidateConstantProperties(new JObject { ["size"] = text }, "text");
         }
     }
 
-    // public Task Refresh(IEnumerable<IConfiguration> __)
-    // {
-    //     var dir = "sld";
-    //     if (!Directory.Exists(dir))
-    //     {
-    //         return Task.CompletedTask;
-    //     }
-    //
-    //     var existKeys = Cache.Keys.ToList();
-    //     var keys = new List<string>();
-    //
-    //     var files = Directory.GetFiles(dir);
-    //     foreach (var file in files)
-    //     {
-    //         var sld = StyledLayerDescriptor.Load(File.OpenRead(file));
-    //         var visitor = new SldStyleVisitor();
-    //         sld.Accept(visitor, null);
-    //
-    //         if (string.IsNullOrWhiteSpace(sld.Name))
-    //         {
-    //             continue;
-    //         }
-    //
-    //         keys.Add(sld.Name);
-    //         Cache.AddOrUpdate(sld.Name, visitor.StyleGroups, (_, _) => visitor.StyleGroups);
-    //     }
-    //
-    //     var removedKeys = existKeys.Except(keys);
-    //     foreach (var removedKey in removedKeys)
-    //     {
-    //         Cache.TryRemove(removedKey, out _);
-    //     }
-    //
-    //     return Task.CompletedTask;
-    // }
 }

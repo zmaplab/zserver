@@ -5,8 +5,7 @@ namespace ZMap;
 /// 避免后端把未知格式回退成其他格式。
 /// </summary>
 /// <remarks>
-/// 后端通过 <see cref="IImageBackendCapabilityProvider"/> 声明能力。未声明能力的第三方
-/// <see cref="IGraphicsServiceProvider"/> 视为兼容模式：接受任意可规范化的非空格式，并按传统行为只广告 image/png。
+/// 渲染后端通过其能力属性声明支持的输出格式。
 /// 静态样式与效果由发布期按当前渲染器的既有规则校验，这里不再重复声明，避免出现只被测试读取、
 /// 与真实发布校验脱节的“能力”字段。
 /// </remarks>
@@ -76,28 +75,5 @@ public sealed record ImageBackendCapabilities
         return TransparentFormats.Any(x =>
             ImageFormats.TryNormalize(x, out var supportedMediaType) &&
             string.Equals(supportedMediaType, mediaType, StringComparison.Ordinal));
-    }
-}
-
-/// <summary>由图片渲染后端实现，声明稳定的输出格式能力。</summary>
-public interface IImageBackendCapabilityProvider
-{
-    /// <summary>当前部署后端的能力声明；不能返回 null。</summary>
-    ImageBackendCapabilities Capabilities { get; }
-}
-
-/// <summary>读取图片后端能力声明的辅助方法。</summary>
-public static class GraphicsServiceProviderExtensions
-{
-    /// <summary>读取后端能力声明；未实现声明的外部后端按兼容模式处理。</summary>
-    /// <param name="provider">图形服务工厂，不能为 null。</param>
-    /// <returns>后端声明的能力，或兼容模式能力。</returns>
-    /// <exception cref="ArgumentNullException">provider 为 null。</exception>
-    public static ImageBackendCapabilities GetCapabilities(this IGraphicsServiceProvider provider)
-    {
-        ArgumentNullException.ThrowIfNull(provider);
-        return provider is IImageBackendCapabilityProvider declared
-            ? declared.Capabilities ?? ImageBackendCapabilities.Unrestricted
-            : ImageBackendCapabilities.Unrestricted;
     }
 }

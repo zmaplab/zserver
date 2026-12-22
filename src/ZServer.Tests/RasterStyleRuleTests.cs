@@ -1,17 +1,26 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap;
 using ZMap.Infrastructure;
+using ZMap.Model;
+using ZMap.Rendering;
 using ZMap.Renderer.SkiaSharp;
+using ZMap.Runtime;
 using ZMap.Source;
+using ZMap.Source.CloudOptimizedGeoTIFF;
 using ZMap.Style;
 using ZMap.TileGrid;
-using ZServer.Store;
+using ZServer.Model;
+using ZServer.Rendering;
+using ZServer.Runtime;
+using ZServer.Secrets;
 
 namespace ZServer.Tests;
 
@@ -27,48 +36,35 @@ public class RasterStyleRuleTests
     public async Task RasterAndTilesApplyRulesAndSymbolFilters(bool tiled)
     {
         var bounds = new Envelope(-0.9, 0.9, -0.9, 0.9);
-        var source = tiled ? (ISource)new TestTileSource(bounds) : new TestRasterSource(bounds)
-        {
-            Srid = 4326,
-            CoordinateSystem = CoordinateReferenceSystem.Get(4326)
-        };
-        var first = new RasterStyle();
-        var filtered = new RasterStyle { Filter = StyleValueFactory.Constant<bool?>(false) };
-        var last = new RasterStyle();
-        var fallback = new RasterStyle();
+        var first = new RasterSymbolizer();
+        var filtered = new RasterSymbolizer { Filter = StyleValueFactory.Constant<bool?>(false) };
+        var last = new RasterSymbolizer();
+        var fallback = new RasterSymbolizer();
         var contextSeen = false;
-        var ordinary = new StyleGroup
+        var ordinary = new StyleRule
         {
             Filter = new CompiledStyleValue<bool?>(context =>
             {
                 contextSeen = context.Feature == null && context.Scale == 1 && context.Zoom == null;
                 return true;
             }),
-            Styles = [first, filtered, last]
+            Symbolizers = [first, filtered, last]
         };
-        var otherwise = new StyleGroup { IsElseRule = true, Styles = [fallback] };
-        var ignored = new StyleGroup { Filter = StyleValueFactory.Constant<bool?>(false), Styles = [new RasterStyle()] };
-        var layer = new Layer(null, [], "test", source, [ignored, otherwise, ordinary]);
-        var viewport = new Viewport { Extent = bounds, Width = 256, Height = 256 };
-        var zoom = new Zoom(1, ZoomUnits.Scale);
-        using var graphics = new RecordingGraphics();
+        var otherwise = new StyleRule { ElseRule = true, Symbolizers = [fallback] };
+        var ignored = new StyleRule { Filter = StyleValueFactory.Constant<bool?>(false),
+            Symbolizers = [new RasterSymbolizer()] };
+        var sheet = new StyleSheet([ignored, otherwise, ordinary], "test");
+        var request = CreateRequest(tiled, bounds, sheet, new Zoom(1, ZoomUnits.Scale));
+        var graphics = new RecordingBackend();
 
-        await layer.RenderAsync(graphics, viewport, 4326, zoom);
+        await using var output = await new RenderService(graphics).RenderAsync(request);
         Assert.True(contextSeen);
         Assert.Equal(new[] { first, last }, graphics.Styles);
 
         ordinary.Filter = StyleValueFactory.Constant<bool?>(false);
         graphics.Styles.Clear();
-        await layer.RenderAsync(graphics, viewport, 4326, zoom);
+        await using var fallbackOutput = await new RenderService(graphics).RenderAsync(request);
         Assert.Equal(new[] { fallback }, graphics.Styles);
-
-        if (tiled)
-        {
-            layer.StyleGroups.Clear();
-            graphics.Styles.Clear();
-            await layer.RenderAsync(graphics, viewport, 4326, zoom);
-            Assert.Single(graphics.Styles);
-        }
     }
 
     /// <summary>实际栅格化使用当前请求的比例尺或缩放级别计算透明度。</summary>
@@ -82,23 +78,16 @@ public class RasterStyleRuleTests
     public async Task RasterPixelsUseRequestContext(bool tiled, ZoomUnits units)
     {
         var bounds = new Envelope(-0.9, 0.9, -0.9, 0.9);
-        var source = tiled ? (ISource)new TestTileSource(bounds) : new TestRasterSource(bounds)
-        {
-            Srid = 4326,
-            CoordinateSystem = CoordinateReferenceSystem.Get(4326)
-        };
-        var style = new RasterStyle
+        var style = new RasterSymbolizer
         {
             Opacity = new CompiledStyleValue<float?>(context =>
                 (context.Scale ?? context.Zoom) == 1 ? 0.25f : 0.75f)
         };
-        var layer = new Layer(null, [], "pixels", source, [new StyleGroup { Styles = [style] }]);
-        var viewport = new Viewport { Extent = bounds, Width = 256, Height = 256 };
+        var sheet = new StyleSheet([new StyleRule { Symbolizers = [style] }], "pixels");
         foreach (var (value, alpha) in new[] { (1d, 64), (2d, 191) })
         {
-            using var graphics = new SkiaGraphicsService(256, 256);
-            await layer.RenderAsync(graphics, viewport, 4326, new Zoom(value, units));
-            using var stream = graphics.GetImage("image/png");
+            var request = CreateRequest(tiled, bounds, sheet, new Zoom(value, units));
+            await using var stream = await new RenderService(new SkiaImageRenderBackend()).RenderAsync(request);
             using var bitmap = SkiaSharp.SKBitmap.Decode(stream);
             Assert.InRange(bitmap.GetPixel(128, 128).Alpha, alpha - 1, alpha + 1);
         }
@@ -108,11 +97,13 @@ public class RasterStyleRuleTests
     [Fact]
     public async Task ConfiguredEmptyStyleDoesNotFallBackToRawTile()
     {
-        var bounds = new Envelope(-0.9, 0.9, -0.9, 0.9);
+        var root = Path.Combine(AppContext.BaseDirectory, "fixtures");
+        var bounds = new Envelope(0, 512, 0, 512);
         var configuration = JObject.Parse("""
             {
               "styleGroups": {
                 "tile-half-opacity-regression": {
+                  "maxZoom": 1000000000,
                   "styles": [{"type": "Raster", "opacity": 0.5}]
                 }
               },
@@ -135,13 +126,28 @@ public class RasterStyleRuleTests
               }
             }
             """);
-        var styleStore = new StyleGroupStore();
-        await styleStore.RefreshAsync([configuration]);
-        var sourceStore = new TestSourceStore(new TestTileSource(bounds));
-        var layerStore = new LayerStore(styleStore, new ResourceGroupStore(), sourceStore,
-            new SldStore("no-sld-for-tile-regression"));
-        await layerStore.RefreshAsync([configuration]);
-        var viewport = new Viewport { Extent = bounds, Width = 256, Height = 256 };
+        configuration["sourceSecurity"] = new JObject { ["allowedFileRoots"] = new JArray(root) };
+        configuration["sources"] = new JObject
+        {
+            ["tile-source"] = new JObject
+            {
+                ["provider"] = "cog",
+                ["file"] = Path.Combine(root, "tiny-cog.tif")
+            }
+        };
+        var store = new ConfigurationModelStore([new CogSourceProvider()], new EnvironmentSecretResolver());
+        var model = await store.BuildAsync([configuration]);
+        using var snapshot = new RuntimeSnapshotBuilder().Build(model, 1);
+        var sourceLayer = snapshot.Layers["legacy-tile-regression"];
+        await using var reader = Assert.IsAssignableFrom<ISpatialTileReader>(
+            await sourceLayer.SourceProvider.OpenAsync(sourceLayer.SourceDefinition, sourceLayer.SourceInfo,
+                sourceLayer.SourceOpenContext, CancellationToken.None));
+        var zoom = new Zoom(reader.GridSet.GridLevels["0"].ScaleDenominator, ZoomUnits.Scale);
+        var viewport = new Viewport { Extent = bounds, Width = 512, Height = 512, Transparent = true };
+        var renderer = new RenderService(new SkiaImageRenderBackend());
+        var redX = -1;
+        var redY = -1;
+        byte redValue = 0;
 
         foreach (var (name, expectedAlpha) in new[]
                  {
@@ -150,29 +156,63 @@ public class RasterStyleRuleTests
                      ("styled-tile-regression", 128)
                  })
         {
-            var layer = await layerStore.FindAsync(name);
-            Assert.NotNull(layer);
-            using var graphics = new SkiaGraphicsService(256, 256);
-            await layer.RenderAsync(graphics, viewport, 4326, new Zoom(1, ZoomUnits.Scale));
-            using var stream = graphics.GetImage("image/png");
+            var layer = snapshot.Layers[name];
+            var request = new RenderRequest([new RuntimeLayerSelection(layer, layer.DefaultStyleSheet, null, 0)],
+                snapshot.Version, viewport, 3857, zoom, "image/png", true, null, 1,
+                ImmutableDictionary<string, object>.Empty, CancellationToken.None);
+            await using var stream = await renderer.RenderAsync(request);
             using var bitmap = SkiaSharp.SKBitmap.Decode(stream);
-            var pixel = bitmap.GetPixel(128, 128);
+            Assert.NotNull(bitmap);
+            if (redX < 0)
+            {
+                for (var y = 0; y < bitmap.Height && redX < 0; y++)
+                    for (var x = 0; x < bitmap.Width; x++)
+                    {
+                        var candidate = bitmap.GetPixel(x, y);
+                        if (candidate.Alpha == 255 && candidate.Red > 100 && candidate.Red > candidate.Green)
+                        {
+                            redX = x;
+                            redY = y;
+                            redValue = candidate.Red;
+                            break;
+                        }
+                    }
+                Assert.True(redX >= 0, "The fixture must contain an opaque red pixel.");
+            }
+            var pixel = bitmap.GetPixel(redX, redY);
             Assert.InRange(pixel.Alpha, expectedAlpha - (expectedAlpha == 0 ? 0 : 1), expectedAlpha);
             if (expectedAlpha > 0)
-                Assert.True(pixel.Red > 240);
+                Assert.InRange((int)pixel.Red, redValue - 2, redValue + 2);
         }
     }
 
-    private class TestRasterSource(Envelope bounds) : RasterSource
+    private static RenderRequest CreateRequest(bool tiled, Envelope bounds, StyleSheet sheet, Zoom zoom)
     {
-        public override Envelope Envelope => bounds;
-        public override Task<ImageData> GetImageAsync(Envelope extent) => Task.FromResult(CreateImage());
-        public override Task LoadAsync() => Task.CompletedTask;
-        public override ISource Clone() => this;
-        public override void Dispose() { }
-        public TestRasterSource() : this(new Envelope(-1, 1, -1, 1)) { }
+        var binding = new LayerDataBinding { SourceId = "source" };
+        var definition = new LayerDefinition
+        {
+            Id = "test", Name = "test", DataBinding = binding, AvailableStyles = [sheet.Id],
+            DefaultStyleSheetId = sheet.Id, Enabled = true
+        };
+        var source = new FileSourceDefinition { Id = "source", Name = "source", Uri = "synthetic" };
+        var info = new SourceInfo { Srid = 4326, Extent = new ModelExtent(-1, -1, 1, 1) };
+        var layer = new RuntimeLayer(definition, null, binding, [sheet], sheet, source,
+            SourceOpenContext.ForFiles(), info, new TestProvider(tiled));
+        return new RenderRequest([new RuntimeLayerSelection(layer, sheet, null, 0)], 1,
+            new Viewport { Extent = bounds, Width = 256, Height = 256 }, 4326, zoom, "image/png",
+            true, null, 1, ImmutableDictionary<string, object>.Empty, CancellationToken.None);
+    }
 
-        protected static ImageData CreateImage()
+    private sealed class TestProvider(bool tiled) : ISourceProvider
+    {
+        public string ProviderId => "synthetic";
+        public SourceDataKind DataKind => tiled ? SourceDataKind.Tile : SourceDataKind.Raster;
+        public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info,
+            SourceOpenContext context, CancellationToken cancellationToken) =>
+            Task.FromResult<ISourceReader>(tiled ? new TileReader(info) : new RasterReader(info));
+        private static ImageData CreateImage()
         {
             var pixels = new byte[256 * 256 * 4];
             for (var i = 0; i < pixels.Length; i += 4)
@@ -182,43 +222,41 @@ public class RasterStyleRuleTests
             }
             return new ImageData(pixels, ImageDataType.Pixels, 256, 256);
         }
-    }
-
-    private sealed class TestTileSource : TestRasterSource, ITiledSource
-    {
-        public TestTileSource(Envelope bounds) : base(bounds)
+        private sealed class RasterReader(SourceInfo info) : IRasterReader
         {
-            Srid = 4326;
-            CoordinateSystem = CoordinateReferenceSystem.Get(4326);
-            GridSet = GridSetFactory.CreateGridSet("test", 4326, new Envelope(-1, 1, -1, 1),
-                false, [2d / 256], null, 1, 0.00028, null, 256, 256, false);
+            public SourceInfo Info => info;
+            public Task<ImageData> ReadAsync(RasterReadRequest request, CancellationToken cancellationToken) =>
+                Task.FromResult(CreateImage());
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
-
-        public GridSet GridSet { get; set; }
-        public Task<ImageData> GetImageAsync(string matrix, int col, int row) =>
-            Task.FromResult(CreateImage());
+        private sealed class TileReader(SourceInfo info) : ISpatialTileReader
+        {
+            public SourceInfo Info => info;
+            public GridSet GridSet { get; } = GridSetFactory.CreateGridSet("test", 4326,
+                new Envelope(-1, 1, -1, 1), false, [2d / 256], null, 1, 0.00028, null, 256, 256, false);
+            public ProjNet.CoordinateSystems.CoordinateSystem CoordinateSystem => CoordinateReferenceSystem.Get(4326);
+            public Task<ImageData> ReadAsync(TileReadRequest request, CancellationToken cancellationToken) =>
+                Task.FromResult(CreateImage());
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
-    private sealed class RecordingGraphics : IGraphicsService
+    private sealed class RecordingBackend : IImageRenderBackend
     {
-        public readonly List<RasterStyle> Styles = [];
-        public string TraceIdentifier { get; set; }
-        public int Width => 256;
-        public int Height => 256;
-        public Stream GetImage(string format, bool bordered = false) => Stream.Null;
-        public void Render(Envelope extent, Envelope geometry, ImageData image, RasterStyle style) => Styles.Add(style);
-        public void Render(Envelope extent, Envelope geometry, ImageData image, RasterStyle style, ExpressionContext context) =>
-            Styles.Add(style);
-        public void Render(Envelope extent, Geometry geometry, VectorStyle style, ExpressionContext context) =>
-            throw new NotSupportedException();
-        public void Dispose() { }
+        public readonly List<RasterSymbolizer> Styles = [];
+        public string Id => "recording";
+        public ImageBackendCapabilities Capabilities => ImageBackendCapabilities.Unrestricted;
+        public bool CanEncode(string format, bool transparent) => true;
+        public IRenderTarget CreateTarget(RenderTargetDescriptor descriptor) => new Target(this);
+        private sealed class Target(RecordingBackend owner) : IRenderTarget
+        {
+            public void Draw(Geometry geometry, Symbolizer symbolizer, ExpressionContext context,
+                CancellationToken cancellationToken) => throw new NotSupportedException();
+            public void DrawRaster(Envelope extent, Envelope geometry, ImageData image, RasterSymbolizer symbolizer,
+                ExpressionContext context, CancellationToken cancellationToken) => owner.Styles.Add(symbolizer);
+            public Stream Encode(string format, bool bordered, CancellationToken cancellationToken) => new MemoryStream([1]);
+            public void Dispose() { }
+        }
     }
 
-    private sealed class TestSourceStore(ISource source) : ISourceStore
-    {
-        public Task RefreshAsync(List<JObject> configurations) => Task.CompletedTask;
-        public ValueTask<ISource> FindAsync(string name) =>
-            ValueTask.FromResult(name == "tile-source" ? source : null);
-        public ValueTask<List<ISource>> GetAllAsync() => ValueTask.FromResult(new List<ISource> { source });
-    }
 }

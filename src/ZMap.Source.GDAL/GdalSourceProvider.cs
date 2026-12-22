@@ -83,7 +83,7 @@ public sealed class GdalSourceProvider : ISourceProvider, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(info);
-        GDALSource prototype;
+        GDALSource clone;
         lock (_sync)
         {
             if (_disposed != 0)
@@ -91,13 +91,14 @@ public sealed class GdalSourceProvider : ISourceProvider, IDisposable
                 throw new ObjectDisposedException(nameof(GdalSourceProvider));
             }
 
-            if (!_prototypes.TryGetValue(definition.Id, out prototype))
+            if (!_prototypes.TryGetValue(definition.Id, out var prototype))
             {
                 throw new ArgumentException($"Source '{definition.Id}' was not discovered.", nameof(definition));
             }
+            // 引用计数必须在持锁期间增加，避免原型并发释放。
+            clone = prototype.Clone();
         }
 
-        var clone = (GDALSource)prototype.Clone();
         return Task.FromResult<ISourceReader>(new GdalRasterReader(clone, info));
     }
 

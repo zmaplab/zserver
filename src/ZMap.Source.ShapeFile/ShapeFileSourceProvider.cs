@@ -89,7 +89,7 @@ public sealed class ShapeFileSourceProvider : ISourceProvider, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(info);
-        ShapeFileSource prototype;
+        ShapeFileSource clone;
         lock (_sync)
         {
             if (_disposed != 0)
@@ -97,13 +97,14 @@ public sealed class ShapeFileSourceProvider : ISourceProvider, IDisposable
                 throw new ObjectDisposedException(nameof(ShapeFileSourceProvider));
             }
 
-            if (!_prototypes.TryGetValue(definition.Id, out prototype))
+            if (!_prototypes.TryGetValue(definition.Id, out var prototype))
             {
                 throw new ArgumentException($"Source '{definition.Id}' was not discovered.", nameof(definition));
             }
+            // 引用计数必须在持锁期间增加，避免原型并发释放。
+            clone = prototype.Clone();
         }
 
-        var clone = (ShapeFileSource)prototype.Clone();
         return Task.FromResult<ISourceReader>(new ShapeFileVectorReader(clone, info));
     }
 

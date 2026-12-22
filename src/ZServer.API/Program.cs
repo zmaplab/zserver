@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net.Http;
 using System.Text;
 using System.Threading.Tasks;
 using Dapper;
@@ -40,6 +41,7 @@ using ZServer.Model;
 using ZServer.Runtime;
 using ZServer.Secrets;
 using ZServer.Silo;
+using ZServer.Store;
 
 #if !DEBUG
 #endif
@@ -161,20 +163,28 @@ public class Program
             .AddDapr();
         services.AddResponseCaching();
         services.AddRouting(x => { x.LowercaseUrls = true; });
-        services.AddZServer(builder.Configuration).AddSkiaSharpRenderer();
+        services.AddZServer(builder.Configuration);
         services.AddSingleton<ISecretResolver, EnvironmentSecretResolver>();
-        services.AddSingleton<ISourceProvider, PostgreSourceProvider>();
-        services.AddSingleton<ISourceProvider, ShapeFileSourceProvider>();
-        services.AddSingleton<ISourceProvider, CogSourceProvider>();
-        services.AddSingleton<ISourceProvider, WmtsSourceProvider>();
         services.AddSingleton<RuntimeSnapshots>(provider =>
-            new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+            new RuntimeSnapshots(async (configurations, version, sldFiles, cancellationToken) =>
             {
                 var modelStore = new ConfigurationModelStore(
-                    provider.GetServices<ISourceProvider>(),
-                    provider.GetRequiredService<ISecretResolver>());
-                var model = await modelStore.BuildAsync(configurations, cancellationToken);
-                return new RuntimeSnapshotBuilder().Build(model, version);
+                    [new PostgreSourceProvider(), new ShapeFileSourceProvider(),
+                        new CogSourceProvider(), new WmtsSourceProvider()],
+                    provider.GetRequiredService<ISecretResolver>(),
+                    provider.GetRequiredService<IHttpClientFactory>());
+                var model = await modelStore.BuildAsync(configurations, cancellationToken, sldFiles);
+                try
+                {
+                    var gridSets = new GridSetStore();
+                    await gridSets.RefreshAsync(configurations);
+                    return new RuntimeSnapshotBuilder().Build(model, version, gridSets);
+                }
+                catch
+                {
+                    ResourceDisposal.DisposeSafely(model.Sources);
+                    throw;
+                }
             }));
         services.Configure<ConsoleLifetimeOptions>(options => { options.SuppressStatusMessages = true; });
         services.Configure<ServerOptions>(builder.Configuration);

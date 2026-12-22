@@ -7,7 +7,6 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
-using ZMap;
 using ZMap.Source;
 
 namespace ZServer.Tests;
@@ -17,33 +16,6 @@ namespace ZServer.Tests;
 /// </summary>
 public class RemoteWmtsResourceTests
 {
-    /// <summary>地图加入未预加载的远程图层时先注入 HTTP 工厂，再请求能力文档。</summary>
-    [Fact]
-    public async Task MapLoadsRemoteLayerUsingItsHttpFactory()
-    {
-        var handler = new CapabilitiesHandler();
-        using var client = new HttpClient(handler);
-        var name = "map-test-" + Guid.NewGuid().ToString("N");
-        var source = new RemoteWmtsSource($"https://unit.test/{name}/{{0}}/{{1}}/{{2}}")
-        {
-            Name = name,
-            AllowedEndpoints = ["https://unit.test/"]
-        };
-        var layer = new Layer(null, null, name, source, null) { HttpClientFactory = new TestHttpClientFactory(client) };
-        try
-        {
-            await new Map().AddLayers([layer]);
-            Assert.NotNull(source.GridSet);
-            Assert.Equal(1, handler.RequestCount);
-        }
-        finally
-        {
-            var folder = (string)typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
-                .GetValue(source);
-            if (Directory.Exists(folder)) Directory.Delete(folder, true);
-        }
-    }
-
     /// <summary>
     /// 能力请求失败时，响应内容也必须释放。
     /// </summary>
@@ -147,6 +119,48 @@ public class RemoteWmtsResourceTests
         Assert.False(Directory.Exists(folder));
     }
 
+    /// <summary>远端缺瓦片与服务失败必须区分，两者都不发布缓存文件。</summary>
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    public async Task MissingTileAndUpstreamFailureAreDistinct(HttpStatusCode status)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"zserver-wmts-status-{Guid.NewGuid():N}");
+        using var client = new HttpClient(new ResponseHandler(new HttpResponseMessage(status)));
+        using var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}")
+        {
+            Name = "unit-test", AllowedEndpoints = ["https://unit.test/"],
+            HttpClientFactory = new TestHttpClientFactory(client)
+        };
+        typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(source, folder);
+        if (status == HttpStatusCode.NotFound)
+            Assert.Null(await source.GetImageAsync("1", 0, 0));
+        else
+            await Assert.ThrowsAsync<HttpRequestException>(() => source.GetImageAsync("1", 0, 0));
+        Assert.False(Directory.Exists(folder));
+    }
+
+    /// <summary>空响应不能发布为空瓦片缓存。</summary>
+    [Fact]
+    public async Task EmptySuccessfulTileIsRejected()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"zserver-wmts-empty-{Guid.NewGuid():N}");
+        using var client = new HttpClient(new ResponseHandler(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent([])
+        }));
+        using var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}")
+        {
+            Name = "unit-test", AllowedEndpoints = ["https://unit.test/"],
+            HttpClientFactory = new TestHttpClientFactory(client)
+        };
+        typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(source, folder);
+        await Assert.ThrowsAsync<InvalidDataException>(() => source.GetImageAsync("1", 0, 0));
+        Assert.False(Directory.Exists(folder));
+    }
+
     /// <summary>
     /// 并发下载同一瓦片时，缓存只发布完整内容，且清理所有临时文件。
     /// </summary>
@@ -202,28 +216,6 @@ public class RemoteWmtsResourceTests
 
             await _allStarted.Task.WaitAsync(cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Bytes) };
-        }
-    }
-
-    private sealed class CapabilitiesHandler : HttpMessageHandler
-    {
-        public int RequestCount { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            RequestCount++;
-            const string xml = """
-                <Capabilities><Contents>
-                  <Layer><BoundingBox><LowerCorner>-180 -90</LowerCorner><UpperCorner>180 90</UpperCorner></BoundingBox></Layer>
-                  <TileMatrixSet><Identifier>world</Identifier><SupportedCRS>EPSG:4326</SupportedCRS>
-                    <TileMatrix><Identifier>0</Identifier><ScaleDenominator>1000</ScaleDenominator>
-                      <TileWidth>256</TileWidth><TileHeight>256</TileHeight><MatrixWidth>1</MatrixWidth><MatrixHeight>1</MatrixHeight>
-                    </TileMatrix>
-                  </TileMatrixSet>
-                </Contents></Capabilities>
-                """;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(xml) });
         }
     }
 

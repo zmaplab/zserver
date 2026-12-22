@@ -17,6 +17,7 @@ using Xunit;
 using ZMap.Permission;
 using ZServer.API;
 using ZServer.Store;
+using ZServer.Runtime;
 
 namespace ZServer.Tests;
 
@@ -26,6 +27,7 @@ namespace ZServer.Tests;
 public class CapabilitiesHttpTests
 {
     private const string LayerName = "capabilities-layer";
+    private const string PublishedLayerName = LayerName;
     private const string WmsMediaType = "application/vnd.ogc.wms_xml";
     private const string WmtsNamespace = "http://www.opengis.net/wmts/1.0";
     private const string OwsNamespace = "http://www.opengis.net/ows/1.1";
@@ -59,7 +61,7 @@ public class CapabilitiesHttpTests
         var rootLayer = xml.Root?.Element("Capability")?.Element("Layer");
         Assert.NotNull(rootLayer);
         var layer = Assert.Single(rootLayer.Elements("Layer"),
-            element => element.Element("Name")?.Value == LayerName);
+            element => element.Element("Name")?.Value == PublishedLayerName);
         Assert.Contains(LayerName + "-default",
             layer.Elements("Style").Select(style => style.Element("Name")?.Value));
     }
@@ -95,7 +97,7 @@ public class CapabilitiesHttpTests
         var contents = xml.Root?.Element(wmts + "Contents");
         Assert.NotNull(contents);
         var layer = Assert.Single(contents.Elements(wmts + "Layer"),
-            element => element.Element(ows + "Identifier")?.Value == LayerName);
+            element => element.Element(ows + "Identifier")?.Value == PublishedLayerName);
         Assert.NotEmpty(layer.Elements(wmts + "TileMatrixSetLink"));
         Assert.Contains("image/png", layer.Elements(wmts + "Format").Select(element => element.Value));
         var operationNames = xml.Root?.Element(ows + "OperationsMetadata")?.Elements(ows + "Operation")
@@ -106,7 +108,6 @@ public class CapabilitiesHttpTests
 
     private static async Task PublishLayerAsync(WebApplicationFactory<Program> factory)
     {
-        var snapshots = factory.Services.GetRequiredService<ConfigurationSnapshots>();
         var fixturePath = Path.Combine(AppContext.BaseDirectory, "fixtures", "tiny-cog.tif");
         var directory = AppContext.BaseDirectory.Replace("\\", "\\\\");
         var sourceFile = fixturePath.Replace("\\", "\\\\");
@@ -127,7 +128,7 @@ public class CapabilitiesHttpTests
           }
         }
         """);
-        await snapshots.PublishAsync([configuration]);
+        await factory.Services.GetRequiredService<RuntimeSnapshots>().PublishAsync([configuration]);
     }
 
     private sealed class CapabilitiesFactory(bool cluster) : WebApplicationFactory<Program>
@@ -144,12 +145,8 @@ public class CapabilitiesHttpTests
             {
                 services.RemoveAll<IJsonStoreProvider>();
                 services.AddSingleton<IJsonStoreProvider>(new EmptyConfiguration());
-                services.RemoveAll<ISldStore>();
-                services.AddScoped<ISldStore>(_ => new SldStore("sld-unconfigured-for-capabilities-tests"));
-                services.RemoveAll<ConfigurationSnapshots>();
-                services.AddSingleton(provider => new ConfigurationSnapshots(provider,
-                    () => new GridSetStore(), () => new SldStore("sld-unconfigured-for-capabilities-tests"),
-                    (_, _) => Task.CompletedTask));
+                services.Replace(ServiceDescriptor.Singleton(provider =>
+                    new RefreshConfigService(provider, "sld-unconfigured-for-capabilities-tests")));
                 services.RemoveAll<IPermissionService>();
                 services.AddSingleton<IPermissionService>(new AllowAllPermissionService());
             });

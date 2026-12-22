@@ -4,11 +4,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using System;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using Orleans;
 using Orleans.Concurrency;
 using ZMap.Extensions;
-using ZMap.Ogc.Wms;
 using ZServer.Interfaces;
 using ZServer.Interfaces.WMS;
 using ZServer.Runtime;
@@ -21,29 +19,15 @@ namespace ZServer.Grains.WMS;
 /// </summary>
 [Reentrant]
 [StatelessWorker]
-public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider services) : Grain, IWMSGrain
+public class WmsGrain(IServiceProvider services) : Grain, IWMSGrain
 {
     public async ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
         IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
     {
         var runtimeWms = services.GetService<RuntimeWmsRenderService>();
-        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
-        if (serverOptions?.UseRuntimeWms == true && runtimeWms?.IsReady == true)
-        {
-            using var runtimeResult = await runtimeWms.GetCapabilitiesAsync(version, arguments, cancellationToken);
-            if (!runtimeResult.IsSuccess())
-            {
-                return ZServerResponseFactory.Failed(runtimeResult.Message, runtimeResult.Code,
-                    runtimeResult.Locator);
-            }
-
-            var runtimeBytes = await runtimeResult.Stream.ToArrayAsync(cancellationToken);
-            return ZServerResponseFactory.Ok(runtimeBytes, "application/vnd.ogc.wms_xml");
-        }
-
-        using var lease = snapshots.Acquire();
-        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-        using var result = await wmsService.GetCapabilitiesAsync(version, format, arguments, cancellationToken);
+        if (runtimeWms?.IsReady != true)
+            throw new InvalidOperationException("Runtime configuration snapshot is not ready.");
+        using var result = await runtimeWms.GetCapabilitiesAsync(version, arguments, cancellationToken);
         if (!result.IsSuccess())
         {
             return ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
@@ -80,26 +64,10 @@ public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider service
         CancellationToken cancellationToken = default)
     {
         var runtimeWms = services.GetService<RuntimeWmsRenderService>();
-        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
-        if (serverOptions?.UseRuntimeWms == true && runtimeWms?.IsReady == true)
-        {
-            using var runtimeResult = await runtimeWms.GetMapAsync(layers, styles, srs, bbox, width, height,
-                format, transparent, bgColor, cqlFilter, arguments, cancellationToken);
-            if (!runtimeResult.IsSuccess())
-            {
-                return ZServerResponseFactory.Failed(runtimeResult.Message, runtimeResult.Code,
-                    runtimeResult.Locator);
-            }
-
-            var runtimeBytes = await runtimeResult.Stream.ToArrayAsync(cancellationToken);
-            return ZServerResponseFactory.Ok(runtimeBytes, runtimeResult.ContentType ?? format);
-        }
-
-        using var lease = snapshots.Acquire();
-        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-        using var result = await wmsService.GetMapAsync(layers, styles, srs, bbox, width, height, format,
-            transparent, bgColor, time,
-            formatOptions, cqlFilter, arguments, cancellationToken);
+        if (runtimeWms?.IsReady != true)
+            throw new InvalidOperationException("Runtime configuration snapshot is not ready.");
+        using var result = await runtimeWms.GetMapAsync(layers, styles, srs, bbox, width, height, format,
+            transparent, bgColor, formatOptions, cqlFilter, arguments, cancellationToken);
 
         if (!result.IsSuccess())
         {
@@ -119,29 +87,10 @@ public class WmsGrain(ConfigurationSnapshots snapshots, IServiceProvider service
         CancellationToken cancellationToken = default)
     {
         var runtimeFeatureInfo = services.GetService<RuntimeWmsFeatureInfoService>();
-        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
-        if (serverOptions?.UseRuntimeWms == true && runtimeFeatureInfo?.IsReady == true)
-        {
-            var runtimeResult = await runtimeFeatureInfo.GetFeatureInfoAsync(layers, srs, bbox, width, height,
-                infoFormat, featureCount, x, y, styles, cqlFilter, cancellationToken);
-            if (!string.IsNullOrEmpty(runtimeResult.Code) || runtimeResult.Features == null)
-            {
-                return ZServerResponseFactory.Failed(
-                    string.IsNullOrEmpty(runtimeResult.Code)
-                        ? "The feature info request could not be completed."
-                        : runtimeResult.Message,
-                    string.IsNullOrEmpty(runtimeResult.Code) ? "InternalError" : runtimeResult.Code);
-            }
-
-            var runtimeJson = GeoJsonSerializer.Serialize(runtimeResult.Features);
-            return ZServerResponseFactory.Ok(Encoding.UTF8.GetBytes(runtimeJson), "application/json");
-        }
-
-        using var lease = snapshots.Acquire();
-        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-        var modeState = await wmsService.GetFeatureInfoAsync(layers, srs, bbox,
-            width, height, infoFormat, featureCount,
-            x, y, arguments, styles, cqlFilter, cancellationToken);
+        if (runtimeFeatureInfo?.IsReady != true)
+            throw new InvalidOperationException("Runtime configuration snapshot is not ready.");
+        var modeState = await runtimeFeatureInfo.GetFeatureInfoAsync(layers, srs, bbox, width, height,
+            infoFormat, featureCount, x, y, styles, cqlFilter, cancellationToken);
 
         if (!string.IsNullOrEmpty(modeState.Code) || modeState.Features == null)
         {

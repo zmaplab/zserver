@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using ZMap.SLD;
 using ZMap.SLD.Filter;
 
@@ -8,7 +9,10 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
     private readonly Stack<dynamic> _stack = new();
     private object _ruleScope;
 
-    public List<StyleGroup> StyleGroups { get; } = new();
+    private readonly List<StyleRule> _rules = new();
+
+    /// <summary>按 SLD 顺序生成的 V2 规则。</summary>
+    public IReadOnlyList<StyleRule> StyleRules => _rules;
 
     public void Push(dynamic obj)
     {
@@ -39,7 +43,7 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
             }
         }
 
-        return new List<StyleGroup>();
+        return null;
     }
 
     public object Visit(SLD.Style style, object data)
@@ -106,15 +110,17 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
     {
         if (rule.ElseFilter && rule.FilterType != null)
             throw new InvalidOperationException($"SLD rule '{rule.Name}' cannot have both Filter and ElseFilter.");
-        var styleGroup = new StyleGroup
+        var styleRule = new StyleRule
         {
             MinZoom = rule.MinScaleDenominator,
             MaxZoom = rule.MaxScaleDenominator,
             ZoomUnit = ZoomUnits.Scale,
+            Id = rule.Name,
             Name = rule.Name,
             Description = rule.Description?.Title,
-            IsElseRule = rule.ElseFilter,
-            RuleScope = _ruleScope
+            ElseRule = rule.ElseFilter,
+            Scope = _ruleScope?.ToString(),
+            LegacyScope = _ruleScope
         };
 
         if (rule.FilterType != null)
@@ -122,7 +128,7 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
             rule.FilterType.Accept(this, data);
             if (_stack.Pop() is CSharpExpressionV2 filterExpression)
             {
-                styleGroup.Filter = filterExpression as CSharpExpressionV2<bool?>
+                styleRule.Filter = filterExpression as CSharpExpressionV2<bool?>
                     ?? throw new NotSupportedException($"Unsupported filter in SLD rule '{rule.Name}'.");
             }
             else
@@ -130,23 +136,25 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
         }
 
         var stackCount = _stack.Count;
+        var styles = new List<Symbolizer>();
         foreach (var symbolizer in rule.Symbolizers ?? [])
         {
             symbolizer.Accept(this, data);
             if (_stack.Count <= stackCount)
                 throw new NotSupportedException($"Unsupported symbolizer in SLD rule '{rule.Name}'.");
-            var generated = new List<Style>();
+            var generated = new List<Symbolizer>();
             while (_stack.Count > stackCount)
             {
-                if (_stack.Pop() is not Style generatedStyle)
+                if (_stack.Pop() is not Symbolizer generatedStyle)
                     throw new NotSupportedException($"Unsupported symbolizer in SLD rule '{rule.Name}'.");
                 generated.Add(generatedStyle);
             }
             generated.Reverse();
-            styleGroup.Styles.AddRange(generated);
+            styles.AddRange(generated);
         }
 
-        StyleGroups.Add(styleGroup);
+        styleRule.Symbolizers = styles.Cast<Symbolizer>().ToImmutableArray();
+        _rules.Add(styleRule);
         return null;
     }
 

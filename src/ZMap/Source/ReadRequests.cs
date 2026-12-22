@@ -13,6 +13,7 @@ namespace ZMap.Source;
 /// <param name="MaxFeatures">最大要素数；为 null 表示不限制。</param>
 /// <param name="OrderBy">排序表达式；Provider 不支持时发布期已拒绝。</param>
 /// <param name="Timeout">读取超时；为 null 表示使用 Provider 默认值。</param>
+/// <param name="LegacyFixedFilter">已在候选阶段由 Provider 验证的旧固定过滤；不得被请求覆盖。</param>
 /// <remarks>
 /// 请求对象不可变；Reader 只能在自身状态中保存参数，不得写回数据源定义或共享对象。
 /// </remarks>
@@ -22,7 +23,8 @@ public sealed record VectorReadRequest(
     ImmutableArray<string> Fields,
     int? MaxFeatures,
     string OrderBy,
-    TimeSpan? Timeout)
+    TimeSpan? Timeout,
+    string LegacyFixedFilter = null)
 {
     /// <summary>
     /// 创建带默认字段/数量/排序的读取请求。

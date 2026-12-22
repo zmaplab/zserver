@@ -6,7 +6,7 @@ using ZMap.Style;
 namespace ZMap.Runtime;
 
 /// <summary>
-/// V2 不可变运行时图层；不持有旧 ISource、StyleGroup 或 HTTP 客户端。
+/// V2 不可变运行时图层；不持有请求级数据源或 HTTP 客户端。
 /// </summary>
 public sealed class RuntimeLayer
 {
@@ -53,6 +53,10 @@ public sealed class RuntimeLayer
 
     /// <summary>资源组定义。</summary>
     public ResourceGroupDefinition ResourceGroup { get; }
+
+    /// <summary>权限检查使用的资源标识，兼容旧配置中的资源组标识。</summary>
+    public string AuthorizationResourceId => ResourceGroup == null ? Name :
+        ResourceGroup.UsesLegacyAuthorizationId ? ResourceGroup.LegacyAuthorizationId ?? Name : ResourceGroup.Id;
 
     /// <summary>数据绑定。</summary>
     public LayerDataBinding DataBinding { get; }

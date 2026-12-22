@@ -4,8 +4,10 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Threading;
+using ZMap.Infrastructure;
 using ZMap.Runtime;
+using ZMap.Store;
+using ZServer.Store;
 using ZServer.Model;
 
 namespace ZServer.Runtime;
@@ -16,6 +18,7 @@ namespace ZServer.Runtime;
 public sealed class RuntimeSnapshot : IDisposable
 {
     private int _disposed;
+
     private string _tileCacheVersion;
 
     /// <summary>创建运行时快照。</summary>
@@ -23,12 +26,14 @@ public sealed class RuntimeSnapshot : IDisposable
         long version,
         ConfigurationModel model,
         ImmutableDictionary<string, RuntimeLayer> layers,
-        ImmutableDictionary<string, RuntimeLayerGroup> groups)
+        ImmutableDictionary<string, RuntimeLayerGroup> groups,
+        IGridSetStore gridSets = null)
     {
         Version = version;
         Model = model ?? throw new ArgumentNullException(nameof(model));
         Layers = layers ?? throw new ArgumentNullException(nameof(layers));
         Groups = groups ?? throw new ArgumentNullException(nameof(groups));
+        GridSets = gridSets ?? new GridSetStore();
     }
 
     /// <summary>快照版本。</summary>
@@ -42,6 +47,9 @@ public sealed class RuntimeSnapshot : IDisposable
 
     /// <summary>运行时图层组。</summary>
     public ImmutableDictionary<string, RuntimeLayerGroup> Groups { get; }
+
+    /// <summary>与快照配置同版本的瓦片网格集合。</summary>
+    internal IGridSetStore GridSets { get; }
 
     /// <summary>当前快照关联的版本化瓦片缓存身份；未由管理器发布时为空。</summary>
     internal string TileCacheVersion => _tileCacheVersion;
@@ -65,11 +73,17 @@ public sealed class RuntimeSnapshot : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            Model.Sources.Dispose();
-            var cacheVersion = Interlocked.Exchange(ref _tileCacheVersion, null);
-            if (cacheVersion != null)
+            try
             {
-                SnapshotTileCache.Shared.Release(cacheVersion);
+                Model.Sources.Dispose();
+            }
+            finally
+            {
+                var cacheVersion = Interlocked.Exchange(ref _tileCacheVersion, null);
+                if (cacheVersion != null)
+                {
+                    SnapshotTileCache.Shared.Release(cacheVersion);
+                }
             }
         }
     }
@@ -104,16 +118,35 @@ public sealed class RuntimeSnapshotLease : IDisposable
 /// <summary>原子发布运行时快照并管理旧版本租约。</summary>
 public sealed class RuntimeSnapshots : IDisposable
 {
-    private readonly Func<List<Newtonsoft.Json.Linq.JObject>, long, CancellationToken, Task<RuntimeSnapshot>> _builder;
+    private readonly Func<List<Newtonsoft.Json.Linq.JObject>, long, IReadOnlyDictionary<string, byte[]>,
+        CancellationToken, Task<RuntimeSnapshot>> _builder;
     private readonly object _sync = new();
     private readonly Dictionary<RuntimeSnapshot, int> _references = new();
     private RuntimeSnapshot _current;
     private long _version;
     private int _disposed;
 
+    internal long? CurrentVersion
+    {
+        get
+        {
+            lock (_sync) return _current?.Version;
+        }
+    }
+
     /// <summary>创建快照管理器。</summary>
     /// <param name="builder">候选快照构建器。</param>
     public RuntimeSnapshots(Func<List<Newtonsoft.Json.Linq.JObject>, long, CancellationToken, Task<RuntimeSnapshot>> builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        _builder = (configurations, version, _, cancellationToken) => builder(configurations, version, cancellationToken);
+    }
+
+    /// <summary>创建使用同一批已捕获 SLD 文件构建候选的快照管理器。</summary>
+    /// <param name="builder">接收配置、版本、SLD 字节和取消信号的候选构建器。</param>
+    /// <exception cref="ArgumentNullException">构建器为空。</exception>
+    public RuntimeSnapshots(Func<List<Newtonsoft.Json.Linq.JObject>, long, IReadOnlyDictionary<string, byte[]>,
+        CancellationToken, Task<RuntimeSnapshot>> builder)
     {
         _builder = builder ?? throw new ArgumentNullException(nameof(builder));
     }
@@ -153,23 +186,97 @@ public sealed class RuntimeSnapshots : IDisposable
     public async Task PublishAsync(List<Newtonsoft.Json.Linq.JObject> configurations,
         CancellationToken cancellationToken = default)
     {
+        using var candidate = await PrepareAsync(configurations, cancellationToken);
+        candidate.Commit(cancellationToken);
+    }
+
+    // 在不改变当前快照的情况下构建候选，供刷新流程提交。
+    internal async Task<Candidate> PrepareAsync(List<Newtonsoft.Json.Linq.JObject> configurations,
+        CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]> sldFiles = null)
+    {
         ThrowIfDisposed();
         var version = Interlocked.Increment(ref _version);
-        var candidate = await _builder(configurations, version, cancellationToken);
-        candidate.AttachTileCacheVersion(SnapshotTileCache.Shared.NewVersion());
-        RuntimeSnapshot previous;
-        lock (_sync)
+        var candidate = await _builder(configurations, version, sldFiles, cancellationToken)
+            ?? throw new InvalidOperationException("Snapshot builder returned no candidate.");
+        try
         {
-            ThrowIfDisposed();
-            previous = _current;
-            _current = candidate;
-            if (!_references.ContainsKey(candidate))
-            {
-                _references[candidate] = 0;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            candidate.AttachTileCacheVersion(SnapshotTileCache.Shared.NewVersion());
+            lock (_sync) ThrowIfDisposed();
+            return new Candidate(this, candidate, version);
+        }
+        catch
+        {
+            ResourceDisposal.DisposeSafely(candidate);
+            throw;
+        }
+    }
+
+    /// <summary>持有尚未发布的运行时候选；提交或释放后不能再次使用。</summary>
+    internal sealed class Candidate : IDisposable
+    {
+        private readonly RuntimeSnapshots _owner;
+        private readonly long _version;
+        private RuntimeSnapshot _snapshot;
+
+        internal Candidate(RuntimeSnapshots owner, RuntimeSnapshot snapshot, long version)
+        {
+            _owner = owner;
+            _snapshot = snapshot;
+            _version = version;
         }
 
-        ReleaseIfUnused(previous);
+        internal long Version => _snapshot.Version;
+
+        internal bool ValidateLocked()
+        {
+            _owner.ThrowIfDisposed();
+            ObjectDisposedException.ThrowIf(_snapshot == null, this);
+            return _owner._current == null || _owner._current.Version < _version;
+        }
+
+        internal RuntimeSnapshot ApplyLocked()
+        {
+            var previous = _owner._current;
+            _owner._references.Add(_snapshot, 0);
+            _owner._current = _snapshot;
+            _snapshot = null;
+            return previous;
+        }
+
+        internal void CompleteCommit(RuntimeSnapshot previous) => _owner.ReleaseIfUnused(previous);
+
+        /// <summary>发布候选；较旧的候选会被丢弃。</summary>
+        /// <param name="cancellationToken">提交前检查的取消信号。</param>
+        /// <returns>成功发布时为 true，已存在更新版本时为 false。</returns>
+        /// <exception cref="ObjectDisposedException">管理器或候选已释放。</exception>
+        /// <exception cref="OperationCanceledException">提交前收到取消信号。</exception>
+        internal bool Commit(CancellationToken cancellationToken)
+        {
+            RuntimeSnapshot previous;
+            lock (_owner._sync)
+            {
+                var canCommit = ValidateLocked();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!canCommit)
+                    return false;
+                previous = ApplyLocked();
+            }
+            CompleteCommit(previous);
+            return true;
+        }
+
+        /// <summary>释放未提交的候选；已提交时无操作。</summary>
+        public void Dispose()
+        {
+            RuntimeSnapshot snapshot;
+            lock (_owner._sync)
+            {
+                snapshot = _snapshot;
+                _snapshot = null;
+            }
+            ResourceDisposal.DisposeSafely(snapshot);
+        }
     }
 
     internal void Release(RuntimeSnapshot snapshot)
@@ -208,7 +315,7 @@ public sealed class RuntimeSnapshots : IDisposable
 
         foreach (var snapshot in snapshots)
         {
-            snapshot.Dispose();
+            ResourceDisposal.DisposeSafely(snapshot);
         }
     }
 
@@ -232,7 +339,7 @@ public sealed class RuntimeSnapshots : IDisposable
 
         if (dispose)
         {
-            snapshot.Dispose();
+            ResourceDisposal.DisposeSafely(snapshot);
         }
     }
 

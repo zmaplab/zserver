@@ -1,26 +1,135 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Collections.Immutable;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
+using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Npgsql;
 using Xunit;
 using ZMap.Infrastructure;
+using ZMap.Model;
+using ZMap.Source;
 using ZMap.Source.Postgre;
-using ZServer.Store;
+using ZServer.Model;
+using ZServer.Runtime;
+using ZServer.Secrets;
 
 namespace ZServer.Tests;
 
 public class PostgreSnapshotLifetimeTests
 {
+    /// <summary>批次重复或取消时保留已发布原型，且不发布部分候选。</summary>
+    /// <returns>异步读取器验证任务。</returns>
+    [Fact]
+    public async Task PrototypePublicationRejectsIncompleteBatch()
+    {
+        using var provider = new PostgreSourceProvider();
+        provider.PublishPrototypes([new("roads", new PostgreSource("validation"))], CancellationToken.None);
+        using var candidate = new PostgreSource("validation");
+        Assert.Throws<ArgumentException>(() => provider.PublishPrototypes(
+            [new("buildings", candidate), new("buildings", candidate)], CancellationToken.None));
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => provider.PublishPrototypes(
+            [new("buildings", candidate)], canceled.Token));
+        var info = new SourceInfo();
+        await using var reader = await provider.OpenAsync(
+            new DatabaseSourceDefinition { Id = "roads", Name = "roads" }, info, null, CancellationToken.None);
+        Assert.NotNull(reader);
+        await Assert.ThrowsAsync<ArgumentException>(() => provider.OpenAsync(
+            new DatabaseSourceDefinition { Id = "buildings", Name = "buildings" }, info, null, CancellationToken.None));
+    }
+
+    /// <summary>未加引号的配置列按小写查找，不能把仅存在的大写数据库列当作可访问列。</summary>
+    [Fact]
+    public void DiscoveryRejectsQuotedMixedCaseColumns()
+    {
+        using var source = new PostgreSource("validation")
+        {
+            Table = "roads", Geometry = "GEOM", Id = "ID", Properties = ["NAME"]
+        };
+        Assert.Equal("geom", source.MetadataGeometryColumn);
+        var fields = new Dictionary<string, (string Name, string Type, bool Readable)>
+        {
+            ["Geom"] = ("Geom", "geometry", true),
+            ["id"] = ("id", "int4", true),
+            ["name"] = ("name", "text", true)
+        };
+        Assert.Throws<DatasetValidationException>(() => source.ValidateDiscoveredFields(fields));
+        fields["geom"] = ("geom", "geometry", true);
+        source.ValidateDiscoveredFields(fields);
+        fields.Remove("name");
+        fields["Name"] = ("Name", "text", true);
+        Assert.Throws<DatasetValidationException>(() => source.ValidateDiscoveredFields(fields));
+    }
+
+    /// <summary>未加引号的大写配置能够读取 PostgreSQL 返回的小写几何列。</summary>
+    [Fact]
+    public void FeatureReadsFoldedGeometryColumn()
+    {
+        using var source = new PostgreSource("validation") { Geometry = "GEOM" };
+        var geometry = new Point(1, 2);
+        var attributes = new Dictionary<string, dynamic> { ["geom"] = geometry, ["name"] = "road" };
+        using var feature = source.CreateFeature(attributes);
+        Assert.Same(geometry, feature.Geometry);
+        Assert.False(attributes.ContainsKey("geom"));
+        Assert.Equal("road", (string)feature["name"]);
+    }
+
+    /// <summary>固定过滤字段使用实际列名校验，避免将带引号的大写列误认为可读取。</summary>
+    [Fact]
+    public void FixedFilterRejectsQuotedMixedCaseColumn()
+    {
+        using var provider = new PostgreSourceProvider();
+        var info = new SourceInfo { Fields = ImmutableArray.Create(
+            new SourceField { Name = "Status", Type = "text", Readable = true },
+            new SourceField { Name = "status", Type = "text", Readable = true }) };
+        provider.ValidateLegacyFixedFilter("STATUS = 'open'", info);
+        info = info with { Fields = [new SourceField { Name = "Status", Type = "text", Readable = true }] };
+        Assert.Throws<DatasetValidationException>(() => provider.ValidateLegacyFixedFilter("status = 'open'", info));
+    }
+
+    /// <summary>旧批量和运行时共享列权限规则，并保留批次索引及固定过滤优先级。</summary>
+    [Fact]
+    public void SharedFieldValidationPreservesBatchIndexAndFilterOrder()
+    {
+        using var source = new PostgreSource("validation")
+        {
+            Table = "roads", Geometry = "GEOM", Id = "id", Properties = ["name"], Where = "status = 'open'"
+        };
+        var fields = new Dictionary<string, (string Type, bool Readable)>
+        {
+            ["geom"] = ("geometry", true),
+            ["id"] = ("int4", true),
+            ["name"] = ("text", false),
+            ["status"] = ("text", false)
+        };
+        var batchError = Assert.Throws<DatasetValidationException>(() =>
+            source.ValidateDatasetFields(fields, 3, validateFixedFilter: true));
+        Assert.Equal(3, batchError.DatasetIndex);
+        Assert.Equal(nameof(PostgreSource.Where), batchError.ParamName);
+
+        var runtimeError = Assert.Throws<DatasetValidationException>(() =>
+            source.ValidateDatasetFields(fields, 0, validateFixedFilter: false));
+        Assert.Equal(0, runtimeError.DatasetIndex);
+        Assert.Equal(nameof(PostgreSource.Properties), runtimeError.ParamName);
+
+        fields["status"] = ("text", true);
+        fields["name"] = ("text", true);
+        source.ValidateDatasetFields(fields, 3, validateFixedFilter: true);
+        source.ValidateDatasetFields(fields, 0, validateFixedFilter: false);
+    }
+
     [Fact]
     public async Task PoolLivesUntilLastSourceCloneIsDisposed()
     {
         const string connection = "Host=127.0.0.1;Port=1;Database=maps;Username=reader;Timeout=1";
         var source = new PostgreSource(connection) { Table = "roads" };
         var clone = (PostgreSource)source.Clone();
+        clone.Where = "status = 'active'";
+        Assert.True(string.IsNullOrEmpty(source.Where));
         await Assert.ThrowsAnyAsync<Exception>(() => source.LoadAsync());
         var state = typeof(PostgreSource).GetField("_pools", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source)!;
         var pool = (ResourceCache<(string ProfileId, string ConnectionString), NpgsqlDataSource>)state.GetType()
@@ -60,35 +169,71 @@ public class PostgreSnapshotLifetimeTests
     [InlineData(true)]
     public async Task FixedFilterFieldValidationPreventsInvalidPublication(bool readable)
     {
-        var fields = new Dictionary<string, (string Type, bool Readable)>
+        using var snapshots = new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
         {
-            ["valid"] = ("text", true)
-        };
-        if (readable) fields["missing"] = ("text", false);
-        using var services = new ServiceCollection().BuildServiceProvider();
-        using var snapshots = new ConfigurationSnapshots(services, () => new GridSetStore(),
-            () => new SldStore(Path.Combine(Path.GetTempPath(), "missing-sld-" + Guid.NewGuid().ToString("N"))),
-            (source, _) =>
-            {
-                ((PostgreSource)source).ValidateFixedFilterFields(fields, 0);
-                return Task.CompletedTask;
-            });
+            var store = new ConfigurationModelStore([new SimulatedPostgreProvider(readable)],
+                new FixedSecretResolver());
+            var model = await store.BuildAsync(configurations, cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
         JObject Config(string field) => JObject.Parse($$"""
         {
-          "connectionProfiles": { "db": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader" } },
-          "sources": { "db": { "profile": "db", "table": "roads", "where": "{{field}} = 'x'" } },
-          "layers": { "roads": { "source": "db" } }
+          "connectionProfiles": { "db": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader", "passwordSecretRef": "test" } },
+          "sources": { "db": { "provider": "postgis", "profile": "db", "tableOrView": "roads" } },
+          "layers": { "roads": { "source": "db", "sourceWhere": "{{field}} = 'x'" } }
         }
         """);
-        var firstError = await Assert.ThrowsAsync<ArgumentException>(() => snapshots.PublishAsync([Config("missing")]));
-        Assert.Equal("Where", firstError.ParamName);
+        var firstError = await Assert.ThrowsAsync<ModelValidationException>(() => snapshots.PublishAsync([Config("missing")]));
+        Assert.Equal("layers.roads.sourceWhere", firstError.Path);
         Assert.Throws<InvalidOperationException>(() => snapshots.Acquire());
         await snapshots.PublishAsync([Config("VALID")]);
         using var old = snapshots.Acquire();
-        var refreshError = await Assert.ThrowsAsync<ArgumentException>(() => snapshots.PublishAsync([Config("missing")]));
-        Assert.Equal("Where", refreshError.ParamName);
+        var refreshError = await Assert.ThrowsAsync<ModelValidationException>(() => snapshots.PublishAsync([Config("missing")]));
+        Assert.Equal("layers.roads.sourceWhere", refreshError.Path);
         using var current = snapshots.Acquire();
-        Assert.Equal(old.Version, current.Version);
+        Assert.Equal(old.Snapshot.Version, current.Snapshot.Version);
+    }
+
+    /// <summary>为隔离测试提供固定凭据，避免访问进程环境变量。</summary>
+    private sealed class FixedSecretResolver : ISecretResolver
+    {
+        /// <inheritdoc />
+        public Task<string> ResolveAsync(string secretRef, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult("test");
+        }
+    }
+
+    /// <summary>模拟数据库字段发现，并使用真实 PostGIS 固定过滤验证器。</summary>
+    private sealed class SimulatedPostgreProvider(bool includeUnreadable) : ISourceProvider, IDisposable
+    {
+        private readonly PostgreSourceProvider _validator = new();
+
+        /// <inheritdoc />
+        public string ProviderId => "postgis";
+        /// <inheritdoc />
+        public SourceDataKind DataKind => SourceDataKind.Vector;
+        /// <inheritdoc />
+        public bool SupportsLegacyFixedFilter => true;
+        /// <inheritdoc />
+        public void ValidateLegacyFixedFilter(string filter, SourceInfo info) =>
+            _validator.ValidateLegacyFixedFilter(filter, info);
+        /// <inheritdoc />
+        public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var fields = ImmutableArray.CreateBuilder<SourceField>();
+            fields.Add(new SourceField { Name = "valid", Type = "text", Readable = true });
+            if (includeUnreadable) fields.Add(new SourceField { Name = "missing", Type = "text", Readable = false });
+            return Task.FromResult(new SourceInfo { Srid = 4326, Format = "postgis", Fields = fields.ToImmutable() });
+        }
+        /// <inheritdoc />
+        public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info, SourceOpenContext context,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+        /// <inheritdoc />
+        public void Dispose() => _validator.Dispose();
     }
 
     private sealed class ConfiguredPostgreFactAttribute : FactAttribute

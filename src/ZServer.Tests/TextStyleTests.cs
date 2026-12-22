@@ -15,7 +15,7 @@ public class TextStyleTests : BaseTests
     {
         var data = GetFeatures();
         var label = CSharpExpressionV2.Create<string>("name");
-        var style = new TextStyle
+        var style = new TextSymbolizer
         {
             Align = CSharpExpressionV2.Create<string>("center"),
             Label = label,

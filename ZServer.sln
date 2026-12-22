@@ -68,6 +68,12 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZServer.Silo", "src\ZServer
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap.Source.CloudOptimizedGeoTIFF", "src\ZMap.Source.CloudOptimizedGeoTIFF\ZMap.Source.CloudOptimizedGeoTIFF.csproj", "{5C8280BB-CECD-4F0B-9C6C-F8FD9A07C6FA}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "docs", "docs", "{DEAEFB48-D6E9-4F6D-8A30-21EED545BEBF}"
+	ProjectSection(SolutionItems) = preProject
+		docs\V2升级与运维指南.md = docs\V2升级与运维指南.md
+		docs\ZServer使用文档.md = docs\ZServer使用文档.md
+	EndProjectSection
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU

@@ -114,10 +114,34 @@ public class GridSet
             Level = grid.Name,
             MinX = p2.X,
             MaxX = p1.X,
-            MinY = p1.Y,
-            MaxY = p2.Y
+            MinY = Math.Min(p1.Y, p2.Y),
+            MaxY = Math.Max(p1.Y, p2.Y)
         };
         return range;
+    }
+
+    /// <summary>计算与非空视口具有正面积交集的源瓦片行列范围。</summary>
+    /// <param name="envelope">源坐标系中的非空视口范围。</param>
+    /// <param name="grid">属于当前网格集的有效矩阵。</param>
+    /// <returns>未裁剪到矩阵大小的行列范围；边界相切的邻瓦片不包含在内。</returns>
+    /// <exception cref="ArgumentNullException">视口或矩阵为 null。</exception>
+    /// <exception cref="ArgumentException">视口无效或矩阵不属于当前网格集。</exception>
+    public GridArea GetIntersectingGridArea(Envelope envelope, Grid grid)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        ArgumentNullException.ThrowIfNull(grid);
+        if (envelope.IsNull || envelope.Width <= 0 || envelope.Height <= 0 ||
+            !double.IsFinite(envelope.MinX) || !double.IsFinite(envelope.MaxX) ||
+            !double.IsFinite(envelope.MinY) || !double.IsFinite(envelope.MaxY) ||
+            !GridLevels.TryGetValue(grid.Name, out var registered) || !ReferenceEquals(grid, registered))
+            throw new ArgumentException("A finite viewport and registered grid are required.");
+
+        // 起点使用向下取整，终点使用向上取整减一，避免边界相切时读取邻瓦片。
+        var startY = YBaseToggle ? envelope.MinY : envelope.MaxY;
+        var endY = YBaseToggle ? envelope.MaxY : envelope.MinY;
+        var start = GetTileCoordForXyAndZ(envelope.MinX, startY, grid.Name);
+        var end = GetTileCoordForXyAndZ(envelope.MaxX, endY, grid.Name, reverseIntersectionPolicy: true);
+        return new GridArea { Level = grid.Name, MinX = start.X, MaxX = end.X, MinY = start.Y, MaxY = end.Y };
     }
 
     public Dictionary<int, GridArea> GetGridAreas(Envelope envelope, string level1, string level2)
@@ -157,8 +181,8 @@ public class GridSet
                 Level = i.ToString(),
                 MinX = p2.X,
                 MaxX = p1.X,
-                MinY = p1.Y,
-                MaxY = p2.Y
+                MinY = Math.Min(p1.Y, p2.Y),
+                MaxY = Math.Max(p1.Y, p2.Y)
             };
 
             result.Add(i, range);
@@ -178,7 +202,7 @@ public class GridSet
         var resolution = grid.Resolution;
 
         var tileCoordX = (x - origin[0]) / resolution / TileWidth;
-        var tileCoordY = (origin[1] - y) / resolution / TileHeight;
+        var tileCoordY = (YBaseToggle ? y - origin[1] : origin[1] - y) / resolution / TileHeight;
 
         if (reverseIntersectionPolicy)
         {

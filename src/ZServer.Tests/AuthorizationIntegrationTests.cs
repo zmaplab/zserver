@@ -21,6 +21,7 @@ using ZMap.Permission;
 using ZServer.API;
 using ZServer.Permission;
 using ZServer.Store;
+using ZServer.Runtime;
 
 namespace ZServer.Tests;
 
@@ -56,11 +57,10 @@ public class AuthorizationIntegrationTests
             Assert.Equal("https://permissions.local/check",
                 factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<PermissionOptions>>()
                     .CurrentValue.PermissionApi);
-            var snapshots = factory.Services.GetRequiredService<ConfigurationSnapshots>();
             var cog = Path.Combine(AppContext.BaseDirectory, "fixtures", "tiny-cog.tif");
             var sourceFile = Path.Combine(directory, "tiny-cog.tif");
             File.Copy(cog, sourceFile, true);
-            await snapshots.PublishAsync([JObject.Parse($$"""
+            await factory.Services.GetRequiredService<RuntimeSnapshots>().PublishAsync([JObject.Parse($$"""
             {
               "sourceSecurity": { "allowedFileRoots": ["{{directory.Replace("\\", "\\\\")}}"] },
               "sources": {
@@ -194,12 +194,8 @@ public class AuthorizationIntegrationTests
             {
                 services.RemoveAll<IJsonStoreProvider>();
                 services.AddSingleton<IJsonStoreProvider>(new EmptyConfiguration());
-                services.RemoveAll<ISldStore>();
-                services.AddScoped<ISldStore>(_ => new SldStore("sld-unconfigured-for-auth-tests"));
-                services.RemoveAll<ConfigurationSnapshots>();
-                services.AddSingleton(provider => new ConfigurationSnapshots(provider,
-                    () => new GridSetStore(), () => new SldStore("sld-unconfigured-for-auth-tests"),
-                    (_, _) => Task.CompletedTask));
+                services.Replace(ServiceDescriptor.Singleton(provider =>
+                    new RefreshConfigService(provider, "sld-unconfigured-for-auth-tests")));
                 services.RemoveAll<IHttpClientFactory>();
                 services.AddSingleton<IHttpClientFactory>(new Factory(handler));
                 services.RemoveAll<ICallerIdentityAccessor>();

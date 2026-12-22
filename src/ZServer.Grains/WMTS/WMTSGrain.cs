@@ -3,10 +3,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using Orleans;
 using ZMap.Extensions;
-using ZMap.Ogc.Wmts;
 using ZServer.Interfaces;
 using ZServer.Interfaces.WMTS;
 using ZServer.Runtime;
@@ -15,29 +13,15 @@ using ZServer;
 namespace ZServer.Grains.WMTS;
 
 // ReSharper disable once InconsistentNaming
-public class WMTSGrain(ConfigurationSnapshots snapshots, IServiceProvider services) : Grain, IWMTSGrain
+public class WMTSGrain(IServiceProvider services) : Grain, IWMTSGrain
 {
     public async ValueTask<ZServerResponse> GetCapabilitiesAsync(string version, string format,
         IDictionary<string, object> arguments, CancellationToken cancellationToken = default)
     {
         var runtimeWmts = services.GetService<RuntimeWmtsRenderService>();
-        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
-        if (serverOptions?.UseRuntimeWmts == true && runtimeWmts?.IsReady == true)
-        {
-            using var runtimeResult = await runtimeWmts.GetCapabilitiesAsync(arguments, cancellationToken);
-            if (!runtimeResult.IsSuccess())
-            {
-                return ZServerResponseFactory.Failed(runtimeResult.Message, runtimeResult.Code,
-                    runtimeResult.Locator);
-            }
-
-            var runtimeBytes = await runtimeResult.Stream.ToArrayAsync(cancellationToken);
-            return ZServerResponseFactory.Ok(runtimeBytes, "application/xml");
-        }
-
-        using var lease = snapshots.Acquire();
-        var wmtsService = ActivatorUtilities.CreateInstance<WmtsService>(services, lease.LayerQuery, lease.GridSets);
-        using var result = await wmtsService.GetCapabilitiesAsync(version, format, arguments, cancellationToken);
+        if (runtimeWmts?.IsReady != true)
+            throw new InvalidOperationException("Runtime configuration snapshot is not ready.");
+        using var result = await runtimeWmts.GetCapabilitiesAsync(arguments, cancellationToken);
         if (!result.IsSuccess())
         {
             return ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
@@ -54,27 +38,10 @@ public class WMTSGrain(ConfigurationSnapshots snapshots, IServiceProvider servic
         CancellationToken cancellationToken = default)
     {
         var runtimeWmts = services.GetService<RuntimeWmtsRenderService>();
-        var serverOptions = services.GetService<IOptions<ServerOptions>>()?.Value;
-        if (serverOptions?.UseRuntimeWmts == true && runtimeWmts?.IsReady == true)
-        {
-            var runtimeResult = await runtimeWmts.GetTileAsync(layers, styles, format, tileMatrixSet,
-                tileMatrix, tileRow, tileCol, cqlFilter, arguments, cancellationToken);
-            if (!runtimeResult.IsSuccess())
-            {
-                return ZServerResponseFactory.Failed(runtimeResult.Message, runtimeResult.Code);
-            }
-
-            await using var runtimeStream = runtimeResult.Stream;
-            var runtimeBytes = await runtimeStream.ToArrayAsync(cancellationToken);
-            return ZServerResponseFactory.Ok(runtimeBytes, runtimeResult.ContentType ?? format);
-        }
-
-        using var lease = snapshots.Acquire();
-        var wmtsService = ActivatorUtilities.CreateInstance<WmtsService>(services, lease.LayerQuery, lease.GridSets);
-        arguments = new Dictionary<string, object>(arguments) { ["ConfigurationVersion"] = lease.Version };
-        var result = await wmtsService.GetTileAsync(layers, styles, format, tileMatrixSet, tileMatrix, tileRow,
-            tileCol, cqlFilter,
-            arguments, cancellationToken);
+        if (runtimeWmts?.IsReady != true)
+            throw new InvalidOperationException("Runtime configuration snapshot is not ready.");
+        var result = await runtimeWmts.GetTileAsync(layers, styles, format, tileMatrixSet,
+            tileMatrix, tileRow, tileCol, cqlFilter, arguments, cancellationToken);
         if (!result.IsSuccess())
         {
             return ZServerResponseFactory.Failed(result.Message, result.Code);

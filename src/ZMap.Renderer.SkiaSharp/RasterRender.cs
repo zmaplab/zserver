@@ -8,7 +8,7 @@ using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
-public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCanvas>
+public class RasterRender(RasterSymbolizer style) : SkiaRenderer, IRasterRender<SKCanvas>
 {
     protected override SKPaint CreatePaint(ExpressionContext context)
     {
@@ -25,6 +25,8 @@ public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCan
                 $"Raster opacity must be between 0 and 1, but was '{opacity}'.");
         return new SKPaint { Color = SKColors.White.WithAlpha((byte)Math.Round(opacity * 255)) };
     }
+
+    internal SKPaint CreateProjectedPaint(ExpressionContext context) => CreatePaint(context);
 
     public void Render(SKCanvas graphics, Envelope geometry, Envelope extent, int width, int height, ImageData image)
     {
@@ -59,7 +61,7 @@ public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCan
             case ImageDataType.Image:
             {
                 using var skiaImage = SKImage.FromEncodedData((byte[])image.Data);
-                graphics.DrawImage(skiaImage, SKRect.Create(0, 0, width, height), destRect, paint);
+                graphics.DrawImage(skiaImage, SKRect.Create(0, 0, skiaImage.Width, skiaImage.Height), destRect, paint);
                 break;
             }
             case ImageDataType.Pixels:
@@ -75,7 +77,7 @@ public class RasterRender(RasterStyle style) : SkiaRenderer, IRasterRender<SKCan
                         SKImage.FromPixels(
                             new SKImageInfo(image.Width, image.Height, SKColorType.Rgba8888, SKAlphaType.Premul),
                             handle.AddrOfPinnedObject());
-                    graphics.DrawImage(skiaImage, SKRect.Create(0, 0, width, height), destRect, paint);
+                    graphics.DrawImage(skiaImage, SKRect.Create(0, 0, image.Width, image.Height), destRect, paint);
                 }
                 finally
                 {

@@ -7,7 +7,7 @@ using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
-public class TextRenderer(TextStyle style) : SkiaRenderer, ITextRenderer<SKCanvas>
+public class TextRenderer(TextSymbolizer style) : SkiaRenderer, ITextRenderer<SKCanvas>
 {
     public override void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height,
         ExpressionContext context)

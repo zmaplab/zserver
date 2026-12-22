@@ -127,9 +127,8 @@ public class CogTests(WebApplicationFactoryFixture fixture)
             builder.ConfigureServices(services =>
             {
                 services.AddSingleton<IJsonStoreProvider>(provider);
-                services.AddScoped<ISldStore>(_ => new SldStore("sld-unconfigured-for-layer-tests"));
             }));
-        var service = new RefreshConfigService(factory.Services);
+        var service = new RefreshConfigService(factory.Services, "sld-unconfigured-for-api-tests");
         await service.RefreshAsync(provider, NullLogger.Instance);
         return factory;
     }

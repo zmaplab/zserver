@@ -1,129 +1,89 @@
-using System.Collections.Generic;
+using System;
 using System.IO;
-using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using ZMap.Source.Postgre;
-using ZServer.Store;
 using Xunit;
+using ZMap.Model;
+using ZMap.Source;
 using ZMap.Source.ShapeFile;
-using ZMap.Style;
+using ZServer.Secrets;
+using ZServer.Store;
 
 namespace ZServer.Tests;
 
-/// <summary>验证数据源配置加载、查询和克隆。</summary>
-public class SourceStoreTests : BaseTests, IAsyncLifetime
+/// <summary>验证旧数据源 JSON 转换为 V2 数据源目录及发现元数据。</summary>
+public class SourceStoreTests
 {
-    /// <summary>为每个测试加载数据源配置。</summary>
-    /// <returns>配置加载任务。</returns>
-    public async Task InitializeAsync()
-    {
-        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
-        await GetScopedService<ISourceStore>().RefreshAsync(new List<JObject> { configuration });
-    }
-
-    /// <summary>完成测试清理。</summary>
-    /// <returns>已完成的任务。</returns>
-    public Task DisposeAsync() => Task.CompletedTask;
-
-    class MyClass
-    {
-        /// <summary>
-        /// 
-        /// </summary>
-        // [JsonProperty("value")]
-        public CSharpExpressionV2<string> Value { get; set; }
-
-        /// <summary>
-        /// 
-        /// </summary>
-        [JsonProperty("value")]
-        public string Value2 { get; set; }
-    }
-
+    /// <summary>同一目录保留数据库档案、表名及本地 ShapeFile 的路径和坐标系。</summary>
+    /// <returns>异步配置验证任务。</returns>
     [Fact]
     public async Task LoadFromJson()
     {
-        var json = JsonConvert.DeserializeObject(await File.ReadAllTextAsync("layers.json")) as JObject;
-        var store = new SourceStore();
-        await store.RefreshAsync(new List<JObject> { json });
+        var root = Path.Combine(AppContext.BaseDirectory, "shapes");
+        var path = Path.Combine(root, "osmbuildings.shp");
+        var configuration = new JObject
+        {
+            ["sourceSecurity"] = new JObject { ["allowedFileRoots"] = new JArray(root) },
+            ["connectionProfiles"] = new JObject
+            {
+                ["db"] = new JObject
+                {
+                    ["provider"] = "postgis", ["host"] = "localhost", ["database"] = "maps",
+                    ["username"] = "reader", ["passwordSecretRef"] = "test-password"
+                }
+            },
+            ["sources"] = new JObject
+            {
+                ["database"] = new JObject { ["provider"] = "postgis", ["profile"] = "db", ["tableOrView"] = "roads" },
+                ["shape"] = new JObject { ["provider"] = "shapefile", ["file"] = path }
+            }
+        };
+        var databaseProvider = new SimulatedPostgreProvider();
+        var store = new SourceCatalogStore([databaseProvider, new ShapeFileSourceProvider()], new FixedSecretResolver());
+        using var catalog = await store.BuildAsync([configuration]);
 
-        var dataSource = (PostgreSource)await store.FindAsync("berlin_db");
-
-        var b = (PostgreSource)dataSource.Clone();
-        b.Where = "is_deleted = 'f'";
-
-        Assert.True(string.IsNullOrEmpty(dataSource.Where));
-
-        Assert.Equal(
-            "User ID=postgres;Password=1qazZAQ!;Host=localhost;Port=5432;Database=berlin;Pooling=true;",
-            dataSource.ConnectionString);
-        Assert.True(string.IsNullOrEmpty(dataSource.Where));
-            
-        var dataSources = await store.GetAllAsync();
-        var dataSource1 = (PostgreSource)dataSources.First(x => x is PostgreSource);
-        Assert.NotNull(dataSource1);
-        Assert.Equal(
-            "User ID=postgres;Password=1qazZAQ!;Host=localhost;Port=5432;Database=berlin;Pooling=true;",
-            dataSource1.ConnectionString);
- 
-        var dataSource2 = (ShapeFileSource)dataSources.First(x => x is ShapeFileSource);
-        Assert.NotNull(dataSource2);
-
-        Assert.EndsWith("osmbuildings.shp", dataSource2.File);
-        Assert.Equal(4326, dataSource2.Srid);
+        Assert.Equal(2, catalog.Sources.Count);
+        var database = Assert.IsType<DatabaseSourceDefinition>(catalog.Sources["database"]);
+        Assert.Equal("roads", database.TableOrView);
+        Assert.Equal("db", database.ConnectionProfileId);
+        Assert.Same(catalog.ResolveConnection("database"), databaseProvider.Connection);
+        var shape = Assert.IsType<FileSourceDefinition>(catalog.Sources["shape"]);
+        Assert.EndsWith("osmbuildings.shp", shape.Uri);
+        Assert.Equal(4326, catalog.SourceInfos["shape"].Srid);
+        Assert.Equal("shapefile", catalog.SourceInfos["shape"].Format);
     }
 
-    [Fact]
-    public async Task Clone()
+    /// <summary>为离线测试提供固定的模拟密钥。</summary>
+    private sealed class FixedSecretResolver : ISecretResolver
     {
-        var sourceStore = GetScopedService<ISourceStore>();
-        var store = (PostgreSource)await sourceStore.FindAsync("berlin_db");
-
-        var b = (PostgreSource)store.Clone();
-        b.Where = "is_deleted = 'f'";
+        /// <inheritdoc />
+        public Task<string> ResolveAsync(string secretRef, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult("test-password");
+        }
     }
 
-    [Fact]
-    public async Task GetPgSource()
+    /// <summary>记录数据库连接档案并提供离线元数据，不创建数据库连接。</summary>
+    private sealed class SimulatedPostgreProvider : ISourceProvider
     {
-        var sourceStore = GetScopedService<ISourceStore>();
-        var dataSource = (PostgreSource)await sourceStore.FindAsync("berlin_db");
-
-        Assert.NotNull(dataSource);
-        Assert.Equal(
-            "User ID=postgres;Password=1qazZAQ!;Host=localhost;Port=5432;Database=berlin;Pooling=true;",
-            dataSource.ConnectionString);
- 
-    }
-
-    [Fact]
-    public async Task GetShapeSource()
-    {
-        var sourceStore = GetScopedService<ISourceStore>();
-        var dataSource = (ShapeFileSource)await sourceStore.FindAsync("berlin_shp");
-
-        Assert.NotNull(dataSource);
-        Assert.EndsWith("osmbuildings.shp", dataSource.File);
-        Assert.Equal(4326, dataSource.Srid);
-    }
-
-    [Fact]
-    public async Task GetAllSource()
-    {
-        var sourceStore = GetScopedService<ISourceStore>();
-        var dataSources = await sourceStore.GetAllAsync();
-        var dataSource1 = (PostgreSource)dataSources.First(x => x is PostgreSource);
-        Assert.NotNull(dataSource1);
-        Assert.Equal(
-            "User ID=postgres;Password=1qazZAQ!;Host=localhost;Port=5432;Database=berlin;Pooling=true;",
-            dataSource1.ConnectionString);
- 
-        var dataSource2 = (ShapeFileSource)dataSources.First(x => x is ShapeFileSource);
-        Assert.NotNull(dataSource2);
-
-        Assert.EndsWith("osmbuildings.shp", dataSource2.File);
-        Assert.Equal(4326, dataSource2.Srid);
+        /// <summary>发现时接收的连接档案。</summary>
+        public ResolvedConnectionProfile Connection { get; private set; }
+        /// <inheritdoc />
+        public string ProviderId => "postgis";
+        /// <inheritdoc />
+        public SourceDataKind DataKind => SourceDataKind.Vector;
+        /// <inheritdoc />
+        public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Connection = context.Connection;
+            return Task.FromResult(new SourceInfo { Srid = 4326, Format = "postgis" });
+        }
+        /// <inheritdoc />
+        public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info, SourceOpenContext context,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

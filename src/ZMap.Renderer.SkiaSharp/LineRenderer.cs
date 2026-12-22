@@ -5,7 +5,7 @@ using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
-public class LineRenderer(LineStyle style) : SkiaRenderer, ILineRenderer<SKCanvas>
+public class LineRenderer(LineSymbolizer style) : SkiaRenderer, ILineRenderer<SKCanvas>
 {
     protected override SKPaint CreatePaint(ExpressionContext context)
     {

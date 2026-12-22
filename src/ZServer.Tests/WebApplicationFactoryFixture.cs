@@ -20,13 +20,10 @@ public class WebApplicationFactoryFixture : IDisposable, IAsyncDisposable
             services.RemoveAll<IJsonStoreProvider>();
             services.AddSingleton<IJsonStoreProvider>(new BaseTests.TestFileConfigurationProvider(
                 new FileJsonStoreProvider("conf/zserver.json", NullLogger<FileJsonStoreProvider>.Instance)));
-            services.RemoveAll<ISldStore>();
-            services.AddScoped<ISldStore>(_ => new SldStore("sld-unconfigured-for-api-tests"));
             services.RemoveAll<IHttpClientFactory>();
             services.AddSingleton<IHttpClientFactory, BaseTests.FixtureHttpClientFactory>();
-            services.Replace(ServiceDescriptor.Singleton(provider => new ConfigurationSnapshots(
-                provider, () => new GridSetStore(), () => new SldStore("sld-unconfigured-for-api-tests"),
-                (_, _) => Task.CompletedTask)));
+            services.Replace(ServiceDescriptor.Singleton(provider =>
+                new RefreshConfigService(provider, "sld-unconfigured-for-api-tests")));
         }));
 
     public void Dispose()

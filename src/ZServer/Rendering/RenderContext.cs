@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using ZMap.Infrastructure;
 using ZMap.Rendering;
 
 namespace ZServer.Rendering;
@@ -51,9 +52,9 @@ public sealed class RenderContext : IAsyncDisposable
 
         for (var i = _resources.Count - 1; i >= 0; i--)
         {
-            await _resources[i].DisposeAsync();
+            await ResourceDisposal.DisposeSafelyAsync(_resources[i]);
         }
 
-        Target.Dispose();
+        ResourceDisposal.DisposeSafely(Target);
     }
 }

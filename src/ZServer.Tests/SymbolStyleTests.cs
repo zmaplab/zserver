@@ -16,7 +16,7 @@ public class SymbolStyleTests : BaseTests
     {
         var data = GetFeatures();
 
-        var style = new SymbolStyle
+        var style = new MarkerSymbolizer
         {
             Uri = CSharpExpressionV2.Create<string>("file://108.png"),
             Size = CSharpExpressionV2.Create<int?>("30")

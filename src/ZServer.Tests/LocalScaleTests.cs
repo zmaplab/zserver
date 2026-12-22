@@ -72,7 +72,7 @@ public class LocalScaleTests
     {
         var envelope = new Envelope(-0.5, 0.5, 59.5, 60.5);
         var arguments = new Dictionary<string, object> { ["SD"] = value };
-        var actual = WmsService.ResolveScale(arguments, envelope, 4326, 256, 256, 90);
+        var actual = WmsScale.Resolve(arguments, envelope, 4326, 256, 256, 90);
         var expected = valid ? 1234.5 : GeographicUtility.CalculateLocalScale(envelope, 4326, 256, 256, 90);
         Assert.Equal(expected, actual, 8);
     }

@@ -3,17 +3,21 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap;
+using ZMap.DynamicCompiler;
+using ZMap.Infrastructure;
 using ZMap.Style;
 using ZServer.Store;
 
 namespace ZServer.Tests;
 
-public class StyleGroupStoreTests : BaseTests
+/// <summary>验证旧 JSON 样式规则转换为 V2 符号器后的表达式及属性。</summary>
+public class StyleGroupStoreTests
 {
+    /// <summary>读取旧样式 JSON 并验证转换后的规则。</summary>
+    /// <returns>异步验证任务。</returns>
     [Fact]
     public async Task LoadFromJson()
     {
@@ -21,23 +25,27 @@ public class StyleGroupStoreTests : BaseTests
         Enum.TryParse("Matrix", out ZoomUnits matrix);
         Assert.Equal(ZoomUnits.Scale, scale);
         Assert.Equal(ZoomUnits.Matrix, matrix);
-        var json = JsonConvert.DeserializeObject(await File.ReadAllTextAsync("layers.json")) as JObject;
-        var store = new StyleGroupStore();
-        await store.RefreshAsync(new List<JObject> { json });
-
-        await Test(store);
+        await Test(await CreateStoreAsync());
     }
 
+    /// <summary>按名称读取 V2 规则并验证样式表达式。</summary>
+    /// <returns>异步验证任务。</returns>
     [Fact]
     public async Task FindByName()
     {
-        var store = GetScopedService<IStyleGroupStore>();
-        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
-        await store.RefreshAsync(new List<JObject> { configuration });
-        await Test(store);
+        await Test(await CreateStoreAsync());
     }
 
-    private async Task Test(IStyleGroupStore store)
+    private static async Task<StyleRuleStore> CreateStoreAsync()
+    {
+        CSharpDynamicCompiler.Load<NatashaDynamicCompiler>();
+        var store = new StyleRuleStore();
+        var configuration = JObject.Parse(await File.ReadAllTextAsync("layers.json"));
+        await store.RefreshAsync([configuration]);
+        return store;
+    }
+
+    private static async Task Test(StyleRuleStore store)
     {
         var styleGroup = await store.FindAsync("DI_规划道路中线");
 
@@ -47,15 +55,10 @@ public class StyleGroupStoreTests : BaseTests
         Assert.Equal(500, styleGroup.MinZoom);
         Assert.Equal(128000, styleGroup.MaxZoom);
         Assert.Equal(ZoomUnits.Scale, styleGroup.ZoomUnit);
-        Assert.NotNull(styleGroup.Styles);
-
-        Assert.Equal(3, styleGroup.Styles.Count);
-        Assert.IsType<FillSymbolizer>(styleGroup.Styles[0]);
-        Assert.True(styleGroup.Styles[1] is LineStyle);
-        Assert.True(styleGroup.Styles[2] is TextStyle);
-        var fillStyle = (FillStyle)styleGroup.Styles[0];
-        var lineStyle = (LineStyle)styleGroup.Styles[1];
-        var textStyle = (TextStyle)styleGroup.Styles[2];
+        Assert.Equal(3, styleGroup.Symbolizers.Length);
+        var fillStyle = Assert.IsType<FillSymbolizer>(styleGroup.Symbolizers[0]);
+        var lineStyle = Assert.IsAssignableFrom<LineSymbolizer>(styleGroup.Symbolizers[1]);
+        var textStyle = Assert.IsAssignableFrom<TextSymbolizer>(styleGroup.Symbolizers[2]);
 
         var feature = new Feature(new Point(1, 1), new Dictionary<string, dynamic>
         {

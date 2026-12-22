@@ -8,6 +8,8 @@ using NetTopologySuite.Geometries;
 using TagImageFileFormat;
 using ZMap.Model;
 using ZMap.Source;
+using ZMap.TileGrid;
+using ProjNet.CoordinateSystems;
 
 namespace ZMap.Source.CloudOptimizedGeoTIFF;
 
@@ -87,7 +89,7 @@ public sealed class CogSourceProvider : ISourceProvider, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(info);
-        COGGeoTiffSource prototype;
+        COGGeoTiffSource clone;
         lock (_sync)
         {
             if (_disposed != 0)
@@ -95,13 +97,14 @@ public sealed class CogSourceProvider : ISourceProvider, IDisposable
                 throw new ObjectDisposedException(nameof(CogSourceProvider));
             }
 
-            if (!_prototypes.TryGetValue(definition.Id, out prototype))
+            if (!_prototypes.TryGetValue(definition.Id, out var prototype))
             {
                 throw new ArgumentException($"Source '{definition.Id}' was not discovered.", nameof(definition));
             }
+            // 引用计数必须在持锁期间增加，避免原型并发释放。
+            clone = prototype.Clone();
         }
 
-        var clone = (COGGeoTiffSource)prototype.Clone();
         return Task.FromResult<ISourceReader>(new CogTileReader(clone, info));
     }
 
@@ -181,7 +184,7 @@ public sealed class CogSourceProvider : ISourceProvider, IDisposable
         return directory == null || directory.SamplesPerPixel <= 0 ? null : (int)directory.SamplesPerPixel;
     }
 
-    private sealed class CogTileReader : ITileReader
+    private sealed class CogTileReader : ISpatialTileReader
     {
         private readonly COGGeoTiffSource _source;
         private int _disposed;
@@ -193,6 +196,12 @@ public sealed class CogSourceProvider : ISourceProvider, IDisposable
         }
 
         public SourceInfo Info { get; }
+
+        /// <summary>获取当前 COG Reader 持有的源瓦片网格。</summary>
+        public GridSet GridSet => _source.GridSet;
+
+        /// <summary>获取 COG 文件声明的实际源坐标系。</summary>
+        public CoordinateSystem CoordinateSystem => _source.CoordinateSystem;
 
         public Task<ImageData> ReadAsync(TileReadRequest request, CancellationToken cancellationToken)
         {

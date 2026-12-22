@@ -18,8 +18,16 @@ using ZMap.Infrastructure;
 
 namespace ZMap.Source.ShapeFile;
 
-public class ShapeFileSource : VectorSourceBase, IFilePolicySource
+internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
 {
+    /// <summary>数据源名称。</summary>
+    public string Name { get; set; }
+    /// <summary>数据源键。</summary>
+    public string Key { get; set; }
+    /// <summary>数据源的 EPSG 空间参考标识。</summary>
+    public int Srid { get; set; }
+    /// <summary>数据源的坐标参考系统。</summary>
+    public CoordinateSystem CoordinateSystem { get; set; }
     /// <summary>读取主文件和配套文件时使用的目录策略。</summary>
     public SourceFilePolicy FilePolicy { get; set; }
     /// <summary>
@@ -53,7 +61,7 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
             NtsGeometryServices.Instance.CreateGeometryFactory(new PrecisionModel(), Srid);
     }
 
-    public override ISource Clone()
+    public ShapeFileSource Clone()
     {
         var clone = (ShapeFileSource)MemberwiseClone();
         clone._disposed = 0;
@@ -61,7 +69,7 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
         return clone;
     }
 
-    public override Task LoadAsync()
+    public Task LoadAsync()
     {
         if (_snapshot != null) return Task.CompletedTask;
         FilePolicy?.Validate(File);
@@ -87,7 +95,17 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
         return Task.CompletedTask;
     }
 
-    public override async IAsyncEnumerable<Feature> GetFeaturesAsync(
+    /// <summary>加载文件快照前观察取消。</summary>
+    /// <param name="cancellationToken">请求取消信号。</param>
+    /// <returns>文件加载任务。</returns>
+    /// <exception cref="OperationCanceledException">加载前请求已取消。</exception>
+    public Task LoadAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return LoadAsync();
+    }
+
+    public async IAsyncEnumerable<Feature> GetFeaturesAsync(
         Envelope extent,
         string fitler,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -161,14 +179,14 @@ public class ShapeFileSource : VectorSourceBase, IFilePolicySource
         }
     }
 
-    public override Envelope Envelope => null;
+    public Envelope Envelope => null;
 
     public override string ToString()
     {
         return $"Path: {File}";
     }
 
-    public override void Dispose()
+    public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0 || _snapshot == null ||
             Interlocked.Decrement(ref _snapshot.References) != 0)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.IO;
 using System.Threading.Tasks;
@@ -14,16 +15,24 @@ using ZServer.Extensions;
 
 namespace ZServer.Store;
 
-public class StyleGroupStore : IStyleGroupStore
+/// <summary>将旧 JSON 样式配置校验并解析为 V2 规则，供新旧配置适配使用。</summary>
+internal sealed class LegacyStyleJsonParser
 {
-    private Dictionary<string, StyleGroup> _cache = new();
-    private readonly ILogger _logger = Log.CreateLogger<StyleGroupStore>();
+    private readonly ILogger _logger = Log.CreateLogger<LegacyStyleJsonParser>();
 
-    public Task RefreshAsync(List<JObject> configurations)
+    /// <summary>按文档顺序解析旧样式规则，遇到错误时不返回部分结果。</summary>
+    /// <param name="configurations">非空配置文档列表，元素不得为 null。</param>
+    /// <returns>按照配置顺序排列的 V2 规则。</returns>
+    /// <exception cref="ArgumentNullException">配置文档列表或其中的文档为 null。</exception>
+    /// <exception cref="ArgumentException">样式段格式错误。</exception>
+    /// <exception cref="InvalidOperationException">样式规则解析或验证失败。</exception>
+    internal Task<List<StyleRule>> ParseAsync(List<JObject> configurations)
     {
-        var dict = new Dictionary<string, StyleGroup>();
+        ArgumentNullException.ThrowIfNull(configurations);
+        var dict = new Dictionary<string, StyleRule>();
         foreach (var configuration in configurations)
         {
+            ArgumentNullException.ThrowIfNull(configuration);
             var sections = configuration.SelectToken("styleGroups");
             if (sections == null)
             {
@@ -51,18 +60,20 @@ public class StyleGroupStore : IStyleGroupStore
                     if (obj["styles"] is { Type: not JTokenType.Null } and not JArray)
                         throw new ArgumentException("styles must be an array.");
                     var stylesToken = obj["styles"] as JArray;
-                    var styleGroup = new StyleGroup
+                    var styles = GetStyles(stylesToken);
+                    var rule = new StyleRule
                     {
+                        Id = section.Name,
                         Name = section.Name,
                         Filter = filter,
                         Description = descriptionToken?.Value<string>(),
                         MinZoom = minZoomToken?.Value<float>() ?? 0,
                         MaxZoom = maxZoomToken?.Value<float>() ?? 20,
                         ZoomUnit = zoomUnit,
-                        Styles = GetStyles(stylesToken)
+                        Symbolizers = styles.Cast<Symbolizer>().ToImmutableArray()
                     };
 
-                    if (!dict.TryAdd(section.Name, styleGroup))
+                    if (!dict.TryAdd(section.Name, rule))
                         throw new ArgumentException($"Duplicate style group '{section.Name}'.");
                 }
                 catch (Exception e)
@@ -73,32 +84,18 @@ public class StyleGroupStore : IStyleGroupStore
             }
         }
 
-        _cache = dict;
-
-        return Task.CompletedTask;
+        return Task.FromResult(dict.Values.ToList());
     }
 
-    public ValueTask<StyleGroup> FindAsync(string name)
+    private List<Symbolizer> GetStyles(JArray section)
     {
-        return _cache.TryGetValue(name, out var item)
-            ? new ValueTask<StyleGroup>(item.Clone())
-            : new ValueTask<StyleGroup>();
-    }
-
-    public ValueTask<List<StyleGroup>> GetAllAsync()
-    {
-        var items = _cache.Values.Select(x => x.Clone()).ToList();
-        return new ValueTask<List<StyleGroup>>(items);
-    }
-
-    private List<Style> GetStyles(JArray section)
-    {
-        var styles = new List<Style>();
+        var styles = new List<Symbolizer>();
         if (section == null)
         {
             return styles;
         }
 
+        // 逐项完成类型和静态属性校验，再按 JSON 顺序构建符号器。
         foreach (var token in section)
         {
             if (token is not JObject styleSection)
@@ -130,6 +127,7 @@ public class StyleGroupStore : IStyleGroupStore
             var maxZoomToken = styleSection["maxZoom"];
             var zoomUnitValue = styleSection["zoomUnit"]?.ToString();
 
+            // 范围及过滤附着在各个符号器上，不能合并到规则级条件。
             result.Filter = styleSection.GetFilterExpressionV2();
             result.MinZoom = minZoomToken?.Value<float>() ?? 0;
             result.MaxZoom = maxZoomToken?.Value<float>() ?? 0;
@@ -149,9 +147,16 @@ public class StyleGroupStore : IStyleGroupStore
         return unit;
     }
 
-    // 动态表达式依赖请求上下文；这里只验证发布时已知的常量。
+    /// <summary>验证样式或 SLD 转换后已知的常量，动态表达式留待求值时处理。</summary>
+    /// <param name="section">非空样式属性对象。</param>
+    /// <param name="type">用于选择约束的样式类型；未知类型由调用方另行拒绝。</param>
+    /// <exception cref="ArgumentNullException">样式属性对象为 null。</exception>
+    /// <exception cref="ArgumentException">常量值或资源地址不合法。</exception>
+    /// <exception cref="NotSupportedException">常量配置无法由当前渲染器表示。</exception>
+    /// <exception cref="FileNotFoundException">引用的本地样式资源不存在。</exception>
     internal static void ValidateConstantProperties(JObject section, string type)
     {
+        ArgumentNullException.ThrowIfNull(section);
         if (type is "spriteFill" or "spriteLine")
             throw new NotSupportedException("Sprite styles are not supported.");
         var pattern = section["pattern"]?.Value<string>();
@@ -290,7 +295,7 @@ public class StyleGroupStore : IStyleGroupStore
             throw new NotSupportedException($"Unsupported property '{unsupported.Name}' for style type '{type}'.");
     }
 
-    private Style GetSymbolStyle(JObject section)
+    private Symbolizer GetSymbolStyle(JObject section)
     {
         return new MarkerSymbolizer
         {
@@ -299,7 +304,7 @@ public class StyleGroupStore : IStyleGroupStore
         };
     }
 
-    private Style GetRasterStyle(JObject section)
+    private Symbolizer GetRasterStyle(JObject section)
     {
         return new RasterSymbolizer
         {
@@ -312,7 +317,7 @@ public class StyleGroupStore : IStyleGroupStore
         };
     }
 
-    private Style GetLineStyle(JObject section)
+    private Symbolizer GetLineStyle(JObject section)
     {
         var opacityFunc = section.GetExpressionV2<float?>("opacity");
         var widthFunc = section.GetExpressionV2<int?>("width");
@@ -336,7 +341,7 @@ public class StyleGroupStore : IStyleGroupStore
         return style;
     }
 
-    private Style GetSpriteFillStyle(JObject section)
+    private Symbolizer GetSpriteFillStyle(JObject section)
     {
         return new SpriteFillSymbolizer
         {
@@ -349,7 +354,7 @@ public class StyleGroupStore : IStyleGroupStore
         };
     }
 
-    private Style GetSpriteLineStyle(JObject section)
+    private Symbolizer GetSpriteLineStyle(JObject section)
     {
         return new SpriteLineSymbolizer
         {
@@ -371,7 +376,7 @@ public class StyleGroupStore : IStyleGroupStore
         };
     }
 
-    private Style GetTextStyle(JObject section)
+    private Symbolizer GetTextStyle(JObject section)
     {
         var label = section["property"] != null
             ? section.GetExpressionV2<string>("property")
@@ -400,9 +405,9 @@ public class StyleGroupStore : IStyleGroupStore
         };
     }
 
-    private Style GetFillStyle(JObject section)
+    private Symbolizer GetFillStyle(JObject section)
     {
-        FillStyle fillStyle;
+        FillSymbolizer fillStyle;
         var pattern = section["pattern"]?.ToObject<string>();
         var patternExpression = section.GetExpressionV2<string>("pattern");
 

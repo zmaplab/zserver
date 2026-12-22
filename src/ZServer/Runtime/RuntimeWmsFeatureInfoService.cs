@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using NetTopologySuite.Features;
@@ -44,27 +44,26 @@ public sealed class RuntimeWmsFeatureInfoService
         }
 
         using var lease = _snapshots.Acquire();
-        var selected = new List<RuntimeLayerSelection>();
         var targets = validation.Parameters.Layers.ToList();
-        for (var index = 0; index < targets.Count; index++)
+        var query = new RuntimeLayerQueryService(lease.Snapshot,
+            async (kind, resource) => await _permissionService.EnforceAsync(
+                "read", resource, PolicyEffect.Allow));
+        RuntimeLayerSelectionResult selected;
+        try
         {
-            var target = targets[index];
-            var name = string.IsNullOrWhiteSpace(target.ResourceGroup)
-                ? target.Layer
-                : target.ResourceGroup + ":" + target.Layer;
-            var query = new RuntimeLayerQueryService(lease.Snapshot,
-                async (kind, resource) => await _permissionService.EnforceAsync(
-                    "read", resource, PolicyEffect.Allow));
-            var result = await query.SelectAsync(
-                [name],
-                ServiceType.WMS,
+            var requests = targets.Select((target, index) => new RuntimeLayerTarget(
+                string.IsNullOrWhiteSpace(target.ResourceGroup) ? target.Layer : target.ResourceGroup + ":" + target.Layer,
                 validation.Parameters.Styles.ElementAtOrDefault(index),
-                validation.Parameters.Filters.ElementAtOrDefault(index));
-            selected.AddRange(result.Selections);
+                validation.Parameters.Filters.ElementAtOrDefault(index))).ToArray();
+            selected = await query.SelectTargetsAsync(requests, ServiceType.WMS);
+        }
+        catch (RuntimeSelectionException exception)
+        {
+            return new GetFeatureInfoResult(null, exception.Code, exception.Message);
         }
 
         var output = new FeatureCollection();
-        if (selected.Count == 0)
+        if (selected.Selections.Length == 0)
         {
             return new GetFeatureInfoResult(output, null, null);
         }
@@ -81,7 +80,7 @@ public sealed class RuntimeWmsFeatureInfoService
             queryY - tolerance * pixelHeight,
             queryY + tolerance * pixelHeight);
 
-        foreach (var selection in selected)
+        foreach (var selection in selected.Selections)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!selection.Layer.Queryable || selection.Layer.SourceInfo.Srid is not { } sourceSrid)
@@ -100,19 +99,26 @@ public sealed class RuntimeWmsFeatureInfoService
                 selection.Layer.SourceInfo,
                 selection.Layer.SourceOpenContext,
                 cancellationToken);
-            await using (reader)
+            try
             {
                 if (reader is not IVectorReader vectorReader)
                 {
                     continue;
                 }
 
-                var request = VectorReadRequest.Create(
+                var limit = selection.Layer.DataBinding.QueryOptions.MaxFeatures;
+                var request = new VectorReadRequest(
                     sourceQueryEnvelope.ToModelExtent(),
-                    MergeFilters(selection.Layer.DataBinding.DefinitionFilter, selection.RequestFilter),
-                    featureCount - output.Count);
+                    RuntimeFilters.Merge(selection.Layer.DataBinding.DefinitionFilter, selection.RequestFilter),
+                    ImmutableArray<string>.Empty,
+                    limit.HasValue ? Math.Min(limit.Value, featureCount - output.Count) : featureCount - output.Count,
+                    selection.Layer.DataBinding.QueryOptions.OrderBy,
+                    selection.Layer.DataBinding.QueryOptions.Timeout,
+                    selection.Layer.DataBinding.LegacyFixedFilter);
                 await foreach (var feature in vectorReader.QueryAsync(request, cancellationToken))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using var featureScope = feature;
                     if (feature == null || feature.IsEmpty)
                     {
                         continue;
@@ -120,40 +126,30 @@ public sealed class RuntimeWmsFeatureInfoService
 
                     var attributes = new AttributesTable();
                     var fields = selection.Layer.DataBinding.Fields;
-                    foreach (var pair in feature.GetAttributes())
+                    if (feature.GetAttributes() is { } featureAttributes)
                     {
-                        if (fields.IsDefaultOrEmpty || fields.Contains(pair.Key, StringComparer.Ordinal))
+                        foreach (var pair in featureAttributes)
                         {
-                            attributes.Add(pair.Key, pair.Value);
+                            if (fields.IsDefaultOrEmpty || fields.Contains(pair.Key, StringComparer.Ordinal))
+                                attributes.Add(pair.Key, pair.Value);
                         }
                     }
 
                     attributes.Add("___layer", selection.Layer.Name);
                     output.Add(new NetTopologySuite.Features.Feature(feature.Geometry, attributes));
-                    feature.Dispose();
                     if (output.Count >= featureCount)
                     {
                         return new GetFeatureInfoResult(output, null, null);
                     }
                 }
             }
+            finally
+            {
+                await ResourceDisposal.DisposeSafelyAsync(reader);
+            }
         }
 
         return new GetFeatureInfoResult(output, null, null);
     }
 
-    private static string MergeFilters(string fixedFilter, string requestFilter)
-    {
-        if (string.IsNullOrWhiteSpace(fixedFilter))
-        {
-            return requestFilter;
-        }
-
-        if (string.IsNullOrWhiteSpace(requestFilter))
-        {
-            return fixedFilter;
-        }
-
-        return $"({fixedFilter}) AND ({requestFilter})";
-    }
 }

@@ -5,10 +5,6 @@ namespace ZMap.Style;
 /// <summary>
 /// V2 不可变样式规则的迁移实现。
 /// </summary>
-/// <remarks>
-/// <see cref="Styles"/> 是旧渲染路径的兼容视图；新渲染路径使用
-/// <see cref="Symbolizers"/>，并在后续阶段移除旧视图。
-/// </remarks>
 public sealed class StyleRule : IVisibleLimit
 {
     /// <summary>规则标识。</summary>
@@ -50,26 +46,6 @@ public sealed class StyleRule : IVisibleLimit
     /// <summary>按配置顺序保存的不可变符号器集合。</summary>
     public ImmutableArray<Symbolizer> Symbolizers { get; set; } = ImmutableArray<Symbolizer>.Empty;
 
-    /// <summary>旧代码使用的 ElseRule 别名。</summary>
-    [Obsolete("Use ElseRule.")]
-    public bool IsElseRule
-    {
-        get => ElseRule;
-        init => ElseRule = value;
-    }
-
-    /// <summary>旧代码使用的作用域别名。</summary>
-    [Obsolete("Use Scope.")]
-    public object RuleScope
-    {
-        get => Scope;
-        init => Scope = value?.ToString();
-    }
-
-    /// <summary>旧渲染路径读取的可变样式列表视图。</summary>
-    [Obsolete("Use Symbolizers.")]
-    public List<Style> Styles { get; set; } = [];
-
     /// <summary>判断规则是否匹配当前上下文。</summary>
     /// <param name="context">表达式上下文；不得为 null。</param>
     /// <returns>规则是否匹配。</returns>
@@ -88,38 +64,30 @@ public sealed class StyleRule : IVisibleLimit
         return Matches(new ExpressionContext(feature));
     }
 
-    /// <summary>返回旧渲染路径使用的符号列表。</summary>
-    internal IReadOnlyList<Style> GetLegacyStyles()
-    {
-        return Styles;
-    }
-
-    /// <summary>把迁移规则转换为旧图层使用的规则对象。</summary>
-    /// <returns>包含兼容样式列表的旧规则。</returns>
-    [Obsolete("Use StyleRule directly.")]
-    internal StyleGroup ToLegacy()
-    {
-        return new StyleGroup
-        {
-            SldLayerName = SldLayerName,
-            IsElseRule = ElseRule,
-            RuleScope = LegacyScope ?? Scope,
-            Filter = Filter,
-            Name = Name,
-            Description = Description,
-            MinZoom = MinZoom,
-            MaxZoom = MaxZoom,
-            ZoomUnit = ZoomUnit,
-            Styles = Styles
-        };
-    }
-
-    /// <summary>兼容旧图层复制流程，复制规则及其旧符号状态。</summary>
+    /// <summary>复制规则和有序符号器。</summary>
     /// <returns>独立的规则副本。</returns>
+    /// <exception cref="InvalidOperationException">符号器为空或复制实现未返回独立对象。</exception>
+    /// <exception cref="NotSupportedException">符号器不支持创建独立副本。</exception>
     [Obsolete("Use shared immutable StyleRule instances.")]
     public StyleRule Clone()
     {
-        var styles = Styles.Select(style => style.Clone()).ToList();
+        return CloneForRuntime();
+    }
+
+    /// <summary>复制已规范化的运行时规则，仅保留 V2 符号器集合。</summary>
+    /// <returns>与原规则互不共享符号器对象的 V2 副本。</returns>
+    /// <exception cref="InvalidOperationException">符号器未初始化或复制结果不合法。</exception>
+    /// <exception cref="NotSupportedException">符号器不支持创建独立副本。</exception>
+    internal StyleRule CloneForRuntime()
+    {
+        if (Symbolizers.IsDefault)
+            throw new InvalidOperationException("Style rule symbolizers are not initialized.");
+        return CopyWithSymbolizers(Symbolizers.Select(CloneSymbolizer).ToImmutableArray());
+    }
+
+    private StyleRule CopyWithSymbolizers(ImmutableArray<Symbolizer> symbols)
+    {
+        // 规则级过滤、可见范围和作用域保持不变，符号器由调用方提供独立副本。
         return new StyleRule
         {
             Id = Id,
@@ -134,8 +102,17 @@ public sealed class StyleRule : IVisibleLimit
             ElseRule = ElseRule,
             Scope = Scope,
             LegacyScope = LegacyScope,
-            Styles = styles,
-            Symbolizers = styles.Cast<Symbolizer>().ToImmutableArray()
+            Symbolizers = symbols
         };
+    }
+
+    private static Symbolizer CloneSymbolizer(Symbolizer symbolizer)
+    {
+        if (symbolizer == null)
+            throw new InvalidOperationException("A style rule contains a null symbolizer.");
+        var clone = symbolizer.CloneForSnapshot();
+        if (clone == null || ReferenceEquals(clone, symbolizer))
+            throw new InvalidOperationException("A symbolizer clone must be a distinct non-null object.");
+        return clone;
     }
 }

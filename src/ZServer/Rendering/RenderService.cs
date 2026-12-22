@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using ZMap;
 using ZMap.Extensions;
+using ZMap.Infrastructure;
 using ZMap.Model;
 using ZMap.Rendering;
 using ZMap.Runtime;
@@ -53,18 +54,26 @@ public sealed class RenderService
             request.Transparent,
             request.BackgroundColor,
             request.PixelRatio);
-        var target = _backend.CreateTarget(descriptor);
+        var target = _backend.CreateTarget(descriptor)
+            ?? throw new InvalidOperationException("Render backend returned no target.");
         await using var context = new RenderContext(request, target);
-        foreach (var selection in request.Selections)
+        // 协议请求中的首个图层位于最上方，与旧 Map 的倒序绘制保持一致。
+        for (var index = request.Selections.Length - 1; index >= 0; index--)
         {
             request.CancellationToken.ThrowIfCancellationRequested();
-            await RenderLayerAsync(selection, context);
+            await RenderLayerAsync(request.Selections[index], context);
         }
 
         var stream = target.Encode(format, request.Viewport.Bordered, request.CancellationToken);
-        if (stream == null || !stream.CanRead)
+        if (stream == null || !stream.CanRead || stream.CanSeek && stream.Length == 0)
         {
+            if (stream != null) await stream.DisposeAsync();
             throw new InvalidOperationException("Render backend returned an invalid output stream.");
+        }
+        if (request.CancellationToken.IsCancellationRequested)
+        {
+            await stream.DisposeAsync();
+            request.CancellationToken.ThrowIfCancellationRequested();
         }
 
         return stream;
@@ -73,33 +82,61 @@ public sealed class RenderService
     private async Task RenderLayerAsync(RuntimeLayerSelection selection, RenderContext context)
     {
         var layer = selection.Layer;
-        if (!layer.Enabled || layer.Envelope is { } extent &&
-            !Intersects(extent, context.Request.Viewport.Extent.ToModelExtent()))
+        if (!layer.Enabled) return;
+        var zoom = context.Request.Zoom ?? new Zoom(0, ZoomUnits.Matrix);
+        if (!IsVisible(layer.VisibleLimit, zoom) || !IsVisible(selection.GroupVisibleLimit, zoom))
+            return;
+        var provider = layer.SourceProvider;
+        var info = layer.SourceInfo;
+        if (!info.Srid.HasValue)
+            throw new NotSupportedException("The source coordinate reference system is unavailable.");
+        var sourceViewport = context.Request.Viewport.Extent;
+        if (provider.DataKind != SourceDataKind.Tile && info.Srid is { } sourceSrid &&
+            sourceSrid != context.Request.Srid)
+            sourceViewport = sourceViewport.Transform(context.Request.Srid, sourceSrid);
+        if (provider.DataKind != SourceDataKind.Tile && layer.Envelope is { } extent &&
+            !Intersects(extent, sourceViewport.ToModelExtent()))
         {
             return;
         }
 
-        var provider = layer.SourceProvider;
-        var info = layer.SourceInfo;
         var reader = await provider.OpenAsync(layer.SourceDefinition, info,
             layer.SourceOpenContext, context.CancellationToken);
         context.Track(reader);
 
-        var zoom = context.Request.Zoom ?? new Zoom(0, ZoomUnits.Matrix);
         if (reader is IVectorReader vectorReader)
         {
+            var readEnvelope = sourceViewport.Copy();
+            var buffer = layer.DataBinding.Buffers.FirstOrDefault(rule =>
+                (rule.VisibleLimit.Units == VisibleLimitUnits.Scale && zoom.Units == ZoomUnits.Scale ||
+                 rule.VisibleLimit.Units == VisibleLimitUnits.Matrix && zoom.Units == ZoomUnits.Matrix) &&
+                rule.VisibleLimit.IsVisible(zoom.Value));
+            if (buffer != null && buffer.Size > 0)
+                readEnvelope.ExpandBy(sourceViewport.Width / context.Request.Viewport.Width * buffer.Size,
+                    sourceViewport.Height / context.Request.Viewport.Height * buffer.Size);
             await foreach (var feature in vectorReader.QueryAsync(
-                               VectorReadRequest.Create(
-                                   info.Extent ?? context.Request.Viewport.Extent.ToModelExtent(),
-                                   MergeFilters(layer.DataBinding.DefinitionFilter, selection.RequestFilter),
-                                   layer.DataBinding.QueryOptions.MaxFeatures,
-                                   layer.DataBinding.QueryOptions.Timeout),
+                               new VectorReadRequest(
+                                    readEnvelope.ToModelExtent(),
+                                    RuntimeFilters.Merge(layer.DataBinding.DefinitionFilter, selection.RequestFilter),
+                                    ImmutableArray<string>.Empty,
+                                    layer.DataBinding.QueryOptions.MaxFeatures,
+                                    layer.DataBinding.QueryOptions.OrderBy,
+                                    layer.DataBinding.QueryOptions.Timeout,
+                                    layer.DataBinding.LegacyFixedFilter),
                                context.CancellationToken))
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
+                using var featureScope = feature;
                 if (feature == null || feature.IsEmpty)
                 {
                     continue;
+                }
+
+                if (info.Srid is { } vectorSrid && vectorSrid != context.Request.Srid)
+                {
+                    var transformation = CoordinateReferenceSystem.CreateTransformation(vectorSrid, context.Request.Srid)
+                        ?? throw new NotSupportedException("Vector coordinate transformation is unavailable.");
+                    feature.Transform(transformation);
                 }
 
                 var expression = new ExpressionContext(feature,
@@ -121,7 +158,7 @@ public sealed class RenderService
         else if (reader is IRasterReader rasterReader)
         {
             var image = await rasterReader.ReadAsync(new RasterReadRequest(
-                context.Request.Viewport.Extent.ToModelExtent(),
+                sourceViewport.ToModelExtent(),
                 context.Request.Viewport.Width,
                 context.Request.Viewport.Height,
                 ImmutableArray<int>.Empty,
@@ -138,53 +175,77 @@ public sealed class RenderService
             {
                 foreach (var symbolizer in GetSymbolizers(rule).OfType<RasterSymbolizer>())
                 {
-                    if (symbolizer.IsVisible(zoom) && symbolizer.Matches(expression))
-                    {
-                        context.Target.DrawRaster(
-                            context.Request.Viewport.Extent,
-                            context.Request.Viewport.Extent,
-                            image,
-                            symbolizer,
-                            expression,
-                            context.CancellationToken);
+                     if (symbolizer.IsVisible(zoom) && symbolizer.Matches(expression))
+                     {
+                        if (info.Srid is { } rasterSrid && rasterSrid != context.Request.Srid)
+                        {
+                            EnsureSupportedRasterReprojection(rasterSrid, context.Request.Srid);
+                            if (context.Target is not IProjectedRasterTarget projectedTarget)
+                                throw new NotSupportedException("The image backend cannot reproject raster data.");
+                            projectedTarget.DrawProjectedRaster(image.Extent ?? sourceViewport,
+                                CoordinateReferenceSystem.Get(rasterSrid), CoordinateReferenceSystem.Get(context.Request.Srid),
+                                image, symbolizer, expression, context.CancellationToken);
+                        }
+                        else
+                            context.Target.DrawRaster(context.Request.Viewport.Extent, image.Extent ?? sourceViewport,
+                                image, symbolizer, expression, context.CancellationToken);
                     }
                 }
             }
         }
         else if (reader is ITileReader tileReader)
         {
-            var tile = context.Request.Tile ?? new TileRenderAddress(
-                info.GridSet,
-                zoom.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                0,
-                0);
-            var image = await tileReader.ReadAsync(new TileReadRequest(
-                tile.TileMatrixSet,
-                tile.TileMatrix,
-                tile.TileCol,
-                tile.TileRow,
-                Format: context.Request.Format), context.CancellationToken);
-            if (image == null)
-            {
+            if (tileReader is not ISpatialTileReader spatial || spatial.GridSet == null || info.Srid == null)
+                throw new NotSupportedException("Tile source must expose its source grid and coordinate reference system.");
+            var gridSet = spatial.GridSet;
+            var sourceCrs = spatial.CoordinateSystem ?? CoordinateReferenceSystem.Get(info.Srid.Value)
+                ?? throw new NotSupportedException("Tile source coordinate reference system is unsupported.");
+            var viewportCrs = CoordinateReferenceSystem.Get(context.Request.Srid)
+                ?? throw new NotSupportedException("Viewport coordinate reference system is unsupported.");
+            sourceViewport = sourceViewport.Transform(viewportCrs, sourceCrs);
+            if (layer.Envelope is { } layerBounds && !Intersects(layerBounds, sourceViewport.ToModelExtent()))
                 return;
-            }
-
+            // 矩阵级别属于输出网格，不能作为源网格的比例尺分母或矩阵编号。
+            var grid = (zoom.Units == ZoomUnits.Scale
+                    ? gridSet.GetNearestLevel(zoom.Value)
+                    : gridSet.GridLevels.Values
+                        .Where(level => double.IsFinite(level.Resolution) && level.Resolution > 0)
+                        .MinBy(level => Math.Abs(level.Resolution -
+                            sourceViewport.Width / context.Request.Viewport.Width)))
+                ?? throw new InvalidOperationException("Tile source has no usable grid level.");
+            var area = gridSet.GetIntersectingGridArea(sourceViewport, grid);
+            if (area.IsEmpty) return;
             var expression = new ExpressionContext(
                 zoom: zoom.Units == ZoomUnits.Matrix ? zoom.Value : null,
                 scale: zoom.Units == ZoomUnits.Scale ? zoom.Value : null);
-            foreach (var rule in selection.StyleSheet.MatchRules(expression, zoom))
+            // 输出瓦片地址属于输出网格；读取时必须按源网格重新定位并逐瓦片合成。
+            for (var x = Math.Max(0, area.MinX); x <= Math.Min(area.MaxX, grid.NumTilesWidth - 1); x++)
             {
-                foreach (var symbolizer in GetSymbolizers(rule).OfType<RasterSymbolizer>())
+                for (var y = Math.Max(0, area.MinY); y <= Math.Min(area.MaxY, grid.NumTilesHeight - 1); y++)
                 {
-                    if (symbolizer.IsVisible(zoom) && symbolizer.Matches(expression))
+                    context.CancellationToken.ThrowIfCancellationRequested();
+                    var image = await tileReader.ReadAsync(new TileReadRequest(gridSet.Name, area.Level,
+                        x, y, Format: context.Request.Format), context.CancellationToken);
+                    if (image == null) continue;
+                    var sourceTileExtent = gridSet.GetEnvelope(area.Level, x, y).Extent;
+                    foreach (var rule in selection.StyleSheet.MatchRules(expression, zoom))
                     {
-                        context.Target.DrawRaster(
-                            context.Request.Viewport.Extent,
-                            context.Request.Viewport.Extent,
-                            image,
-                            symbolizer,
-                            expression,
-                            context.CancellationToken);
+                        foreach (var symbolizer in GetSymbolizers(rule).OfType<RasterSymbolizer>())
+                        {
+                            if (!symbolizer.IsVisible(zoom) || !symbolizer.Matches(expression)) continue;
+                            if (info.Srid.Value != context.Request.Srid)
+                            {
+                                EnsureSupportedRasterReprojection(info.Srid.Value, context.Request.Srid);
+                                if (context.Target is not IProjectedRasterTarget projectedTarget)
+                                    throw new NotSupportedException("The image backend cannot reproject tile data.");
+                                projectedTarget.DrawProjectedRaster(sourceTileExtent, sourceCrs, viewportCrs, image,
+                                    symbolizer, expression, context.CancellationToken);
+                            }
+                            else
+                                context.Target.DrawRaster(context.Request.Viewport.Extent,
+                                    sourceTileExtent.Transform(sourceCrs, viewportCrs), image,
+                                    symbolizer, expression, context.CancellationToken);
+                        }
                     }
                 }
             }
@@ -193,29 +254,30 @@ public sealed class RenderService
 
     private static IEnumerable<Symbolizer> GetSymbolizers(StyleRule rule)
     {
-        return rule.Symbolizers.IsDefaultOrEmpty
-            ? rule.Styles.Cast<Symbolizer>()
+        return rule.Symbolizers.IsDefault
+            ? throw new InvalidOperationException("Style rule symbolizers are not initialized.")
             : rule.Symbolizers;
-    }
-
-    private static string MergeFilters(string definitionFilter, string requestFilter)
-    {
-        if (string.IsNullOrWhiteSpace(definitionFilter))
-        {
-            return requestFilter;
-        }
-
-        if (string.IsNullOrWhiteSpace(requestFilter))
-        {
-            return definitionFilter;
-        }
-
-        return $"({definitionFilter}) AND ({requestFilter})";
     }
 
     private static bool Intersects(ModelExtent left, ModelExtent right)
     {
         return left.MinX < right.MaxX && right.MinX < left.MaxX &&
                left.MinY < right.MaxY && right.MinY < left.MaxY;
+    }
+
+    private static bool IsVisible(VisibleLimit? visible, Zoom zoom)
+    {
+        if (!visible.HasValue || (!visible.Value.MinValue.HasValue && !visible.Value.MaxValue.HasValue)) return true;
+        return (visible.Value.Units == VisibleLimitUnits.Scale && zoom.Units == ZoomUnits.Scale ||
+                visible.Value.Units == VisibleLimitUnits.Matrix && zoom.Units == ZoomUnits.Matrix) &&
+               visible.Value.IsVisible(zoom.Value);
+    }
+
+    // 四角包络只对首版支持的经纬度与 Web Mercator 组合可靠；其他投影须等待边界加密和验证。
+    private static void EnsureSupportedRasterReprojection(int sourceSrid, int targetSrid)
+    {
+        if ((sourceSrid != 4326 && sourceSrid != 3857) ||
+            (targetSrid != 4326 && targetSrid != 3857))
+            throw new NotSupportedException("Raster reprojection currently supports EPSG:4326 and EPSG:3857.");
     }
 }

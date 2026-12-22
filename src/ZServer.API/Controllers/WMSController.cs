@@ -11,7 +11,6 @@ using Orleans;
 using ZMap;
 using ZMap.Extensions;
 using ZMap.Ogc;
-using ZMap.Ogc.Wms;
 using ZServer.Interfaces;
 using ZServer.Interfaces.WMS;
 using ZServer.Runtime;
@@ -23,8 +22,7 @@ namespace ZServer.API.Controllers;
 /// </summary>
 /// <param name="clusterClient"></param>
 /// <param name="options"></param>
-/// <param name="snapshots">配置版本管理器，用于本地请求固定版本。</param>
-/// <param name="services">用于创建 WMS 服务的依赖容器。</param>
+/// <param name="services">运行时协议服务的依赖容器。</param>
 /// <param name="logger">取消与诊断日志。</param>
 [ApiController]
 [Route("[controller]")]
@@ -33,7 +31,6 @@ namespace ZServer.API.Controllers;
 public class WMSController(
     IClusterClient clusterClient,
     IOptions<ServerOptions> options,
-    ConfigurationSnapshots snapshots,
     IServiceProvider services,
     ILogger<WMSController> logger) : ControllerBase
 {
@@ -135,33 +132,17 @@ public class WMSController(
                 }
                 else
                 {
-                    var runtimeWms = services.GetService<RuntimeWmsRenderService>();
-                    MapResult result;
-                    if (options.Value.UseRuntimeWms && runtimeWms?.IsReady == true)
-                    {
-                        result = await runtimeWms.GetMapAsync(layers, styles, srs, bbox, width, height, format,
-                            transparent, bgColor, filter, new Dictionary<string, object>
-                            {
-                                { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
-                                { "Bordered", bordered },
-                                { "Buffer", buffer },
-                                { "SD", sd }
-                            }, cancellationToken);
-                    }
-                    else
-                    {
-                        using var lease = snapshots.Acquire();
-                        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-                        result = await wmsService.GetMapAsync(layers, styles, srs, bbox, width, height, format,
-                            transparent, bgColor, time,
-                            formatOptions, filter, new Dictionary<string, object>
-                            {
-                                { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
-                                { "Bordered", bordered },
-                                { "Buffer", buffer },
-                                { "SD", sd }
-                            }, cancellationToken);
-                    }
+                    var runtimeWms = services.GetRequiredService<RuntimeWmsRenderService>();
+                    if (!runtimeWms.IsReady)
+                        throw new InvalidOperationException("Runtime configuration snapshot is not ready.");
+                    var result = await runtimeWms.GetMapAsync(layers, styles, srs, bbox, width, height, format,
+                        transparent, bgColor, formatOptions, filter, new Dictionary<string, object>
+                        {
+                            { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
+                            { "Bordered", bordered },
+                            { "Buffer", buffer },
+                            { "SD", sd }
+                        }, cancellationToken);
                     if (!result.IsSuccess())
                     {
                         var response = ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);
@@ -200,24 +181,11 @@ public class WMSController(
                 }
                 else
                 {
-                    var runtimeFeatureInfo = services.GetService<RuntimeWmsFeatureInfoService>();
-                    GetFeatureInfoResult result;
-                    if (options.Value.UseRuntimeWms && runtimeFeatureInfo?.IsReady == true)
-                    {
-                        result = await runtimeFeatureInfo.GetFeatureInfoAsync(layers, srs, bbox, width, height,
-                            infoFormat, featureCount, x, y, styles, filter, cancellationToken);
-                    }
-                    else
-                    {
-                        using var lease = snapshots.Acquire();
-                        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-                        result = await wmsService.GetFeatureInfoAsync(layers, srs, bbox, width, height,
-                            infoFormat, featureCount, x, y,
-                            new Dictionary<string, object>
-                            {
-                                { Defaults.TraceIdentifier, HttpContext.TraceIdentifier }
-                            }, styles, filter, cancellationToken);
-                    }
+                    var runtimeFeatureInfo = services.GetRequiredService<RuntimeWmsFeatureInfoService>();
+                    if (!runtimeFeatureInfo.IsReady)
+                        throw new InvalidOperationException("Runtime configuration snapshot is not ready.");
+                    var result = await runtimeFeatureInfo.GetFeatureInfoAsync(layers, srs, bbox, width, height,
+                        infoFormat, featureCount, x, y, styles, filter, cancellationToken);
 
                     if (!string.IsNullOrEmpty(result.Code) || result.Features == null)
                     {
@@ -251,25 +219,16 @@ public class WMSController(
                 }
                 else
                 {
-                    var runtimeWms = services.GetService<RuntimeWmsRenderService>();
-                    MapResult result;
+                    var runtimeWms = services.GetRequiredService<RuntimeWmsRenderService>();
+                    if (!runtimeWms.IsReady)
+                        throw new InvalidOperationException("Runtime configuration snapshot is not ready.");
                     var capabilityArguments = new Dictionary<string, object>
                     {
                         { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
                         { "ServiceUrl", $"{Request.Scheme}://{Request.Host}{Request.Path}" }
                     };
-                    if (options.Value.UseRuntimeWms && runtimeWms?.IsReady == true)
-                    {
-                        result = await runtimeWms.GetCapabilitiesAsync(version, capabilityArguments,
-                            cancellationToken);
-                    }
-                    else
-                    {
-                        using var lease = snapshots.Acquire();
-                        var wmsService = ActivatorUtilities.CreateInstance<WmsService>(services, lease.LayerQuery);
-                        result = await wmsService.GetCapabilitiesAsync(version, format, capabilityArguments,
-                            cancellationToken);
-                    }
+                    using var result = await runtimeWms.GetCapabilitiesAsync(version, capabilityArguments,
+                        cancellationToken);
                     if (!result.IsSuccess())
                     {
                         var response = ZServerResponseFactory.Failed(result.Message, result.Code, result.Locator);

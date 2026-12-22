@@ -26,6 +26,9 @@ public sealed record LayerDefinition
     /// </summary>
     public string ResourceGroupId { get; init; }
 
+    /// <summary>旧配置未指定资源组时，模型使用默认组占位，运行时不将其作为实际归属。</summary>
+    public bool UsesSyntheticResourceGroup { get; init; }
+
     /// <summary>
     /// 数据绑定；不得为 null。
     /// </summary>

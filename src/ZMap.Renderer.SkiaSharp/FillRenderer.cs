@@ -5,9 +5,9 @@ using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
-public class FillRenderer(FillStyle style) : SkiaRenderer, IFillRenderer<SKCanvas>
+public class FillRenderer(FillSymbolizer style) : SkiaRenderer, IFillRenderer<SKCanvas>
 {
-    protected readonly FillStyle Style = style;
+    protected readonly FillSymbolizer Style = style;
 
     protected override SKPaint CreatePaint(ExpressionContext context)
     {

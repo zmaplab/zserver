@@ -11,8 +11,16 @@ using ZMap.Infrastructure;
 
 namespace ZMap.Source.GDAL
 {
-    public class GDALSource : RasterSource, IFilePolicySource
+    internal sealed class GDALSource : IDisposable, IFilePolicySource
     {
+        /// <summary>源数据集的标识。</summary>
+        public string Key { get; set; }
+        /// <summary>源数据集的名称。</summary>
+        public string Name { get; set; }
+        /// <summary>源数据集的 EPSG 标识。</summary>
+        public int Srid { get; set; }
+        /// <summary>源数据集的坐标系统。</summary>
+        public ProjNet.CoordinateSystems.CoordinateSystem CoordinateSystem { get; set; }
         /// <summary>读取栅格文件时使用的目录策略。</summary>
         public SourceFilePolicy FilePolicy { get; set; }
         private sealed class DatasetPool
@@ -160,7 +168,7 @@ namespace ZMap.Source.GDAL
         /// <param name="extent">图像地理范围。</param>
         /// <param name="cancellationToken">请求取消信号；原生读取不可中断，但在读取前后检查。</param>
         /// <returns>读取到的像素数据；范围不相交时返回空数据。</returns>
-        public override Task<ImageData> GetImageAsync(Envelope extent, CancellationToken cancellationToken)
+        public Task<ImageData> GetImageAsync(Envelope extent, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var result = GetImageAsync(extent);
@@ -173,28 +181,86 @@ namespace ZMap.Source.GDAL
         /// </summary>
         /// <param name="extent">图像地理范围。</param>
         /// <returns>读取到的像素数据；范围不相交时返回空数据。</returns>
-        public override Task<ImageData> GetImageAsync(Envelope extent)
+        public Task<ImageData> GetImageAsync(Envelope extent)
         {
+            ArgumentNullException.ThrowIfNull(extent);
             ValidateFiles();
-            if (!Metadata.Extent.Contains(extent))
+            var transform = Metadata.Transform;
+            if (transform.IsRotating || transform[1] <= 0 || transform[5] >= 0)
+                throw new NotSupportedException("GDAL raster requires a north-up, non-rotated geotransform.");
+            if (!Metadata.Extent.Intersects(extent) || extent.Width <= 0 || extent.Height <= 0)
             {
                 return Task.FromResult<ImageData>(null);
             }
 
-            var (xOff, yOff, xSize, ySize) = GroundToImage(extent);
+            var intersection = Metadata.Extent.Intersection(extent);
+            if (intersection.Width <= 0 || intersection.Height <= 0)
+                return Task.FromResult<ImageData>(null);
+            var upperLeft = transform.GroundToImage(new Coordinate(intersection.MinX, intersection.MaxY));
+            var lowerRight = transform.GroundToImage(new Coordinate(intersection.MaxX, intersection.MinY));
+            var xOff = Math.Clamp((int)Math.Floor(upperLeft.X), 0, Metadata.Width);
+            var yOff = Math.Clamp((int)Math.Floor(upperLeft.Y), 0, Metadata.Height);
+            var xEnd = Math.Clamp((int)Math.Ceiling(lowerRight.X), 0, Metadata.Width);
+            var yEnd = Math.Clamp((int)Math.Ceiling(lowerRight.Y), 0, Metadata.Height);
+            var xSize = xEnd - xOff;
+            var ySize = yEnd - yOff;
+            if (xSize <= 0 || ySize <= 0) return Task.FromResult<ImageData>(null);
 
             using var datasetLease = _pool.Cache.Acquire(
                 _pool.Files.File,
                 static filePath => Gdal.Open(filePath, Access.GA_ReadOnly)
                     ?? throw new InvalidOperationException($"无法打开栅格文件 {filePath}"));
             var ds = datasetLease.Resource;
-            var result = Enumerable
-                .Range(1, ds.RasterCount)
-                .SelectMany(i => Read(ds.GetRasterBand(i), xOff, yOff, xSize, ySize, xSize, ySize, 0, 0))
-                .ToArray();
+            if (ds.RasterCount != 1 && ds.RasterCount != 3 && ds.RasterCount != 4)
+                throw new NotSupportedException("GDAL raster requires one, three or four byte bands.");
+            var count = checked(xSize * ySize);
+            var result = new byte[checked(count * 4)];
+            for (var bandIndex = 0; bandIndex < ds.RasterCount; bandIndex++)
+            {
+                using var band = ds.GetRasterBand(bandIndex + 1);
+                if (band.DataType != DataType.GDT_Byte)
+                    throw new NotSupportedException("GDAL raster currently supports byte bands only.");
+                var interpretation = band.GetRasterColorInterpretation();
+                var expected = ds.RasterCount == 1
+                    ? ColorInterp.GCI_GrayIndex
+                    : bandIndex switch
+                    {
+                        0 => ColorInterp.GCI_RedBand,
+                        1 => ColorInterp.GCI_GreenBand,
+                        2 => ColorInterp.GCI_BlueBand,
+                        _ => ColorInterp.GCI_AlphaBand
+                    };
+                if (interpretation != expected)
+                    throw new NotSupportedException("GDAL raster band color interpretation is not supported.");
+                // Alpha 派生掩膜已由第四波段表达；NoData 和独立掩膜不能被静默忽略。
+                var maskFlags = band.GetMaskFlags();
+                if ((maskFlags & 1) == 0 && !(ds.RasterCount == 4 && (maskFlags & 4) != 0 && (maskFlags & 8) == 0))
+                    throw new NotSupportedException("GDAL raster NoData and independent masks are not supported.");
+                var pixels = new byte[count];
+                if (band.ReadRaster(xOff, yOff, xSize, ySize, pixels, xSize, ySize, 0, 0) != CPLErr.CE_None)
+                    throw new InvalidOperationException("GDAL raster band read failed.");
+                for (var pixel = 0; pixel < count; pixel++)
+                {
+                    if (ds.RasterCount == 1)
+                        result[pixel * 4] = result[pixel * 4 + 1] = result[pixel * 4 + 2] = pixels[pixel];
+                    else
+                        result[pixel * 4 + bandIndex] = pixels[pixel];
+                }
+            }
+            if (ds.RasterCount != 4)
+                for (var pixel = 0; pixel < count; pixel++) result[pixel * 4 + 3] = 255;
+            // Skia 的像素契约为预乘 alpha。
+            if (ds.RasterCount == 4)
+                for (var pixel = 0; pixel < count; pixel++)
+                    for (var channel = 0; channel < 3; channel++)
+                        result[pixel * 4 + channel] = (byte)((result[pixel * 4 + channel] * result[pixel * 4 + 3] + 127) / 255);
 
             return Task.FromResult<ImageData>(
-                new ImageData(result, ImageDataType.Pixels, xSize, ySize));
+                new ImageData(result, ImageDataType.Pixels, xSize, ySize)
+                {
+                    Extent = new Envelope(transform.ProjectedX(xOff, yOff), transform.ProjectedX(xEnd, yEnd),
+                        transform.ProjectedY(xEnd, yEnd), transform.ProjectedY(xOff, yOff))
+                });
         }
 
         private void ValidateFiles()
@@ -209,24 +275,24 @@ namespace ZMap.Source.GDAL
         /// <summary>
         /// 当前栅格的地理范围。
         /// </summary>
-        public override Envelope Envelope => Metadata?.Extent;
+        public Envelope Envelope => Metadata?.Extent;
 
         /// <summary>
         /// 元数据在构造阶段已经加载，无需额外操作。
         /// </summary>
-        public override Task LoadAsync()
+        public Task LoadAsync()
         {
             return Task.CompletedTask;
         }
 
         /// <summary>
-        /// 兼容 ISource 的可取消加载入口；GDAL 元数据在构造阶段同步读取，此方法只检查进入时的取消。
+        /// GDAL 元数据在构造阶段同步读取，此方法只检查进入时的取消。
         /// </summary>
         /// <param name="cancellationToken">请求取消信号。</param>
         /// <returns>已完成的任务。</returns>
         /// <remarks>没有可中断的异步读取，不宣称支持加载期间取消。</remarks>
         /// <exception cref="OperationCanceledException">进入方法时请求已取消。</exception>
-        public override Task LoadAsync(CancellationToken cancellationToken)
+        public Task LoadAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             return Task.CompletedTask;
@@ -236,7 +302,7 @@ namespace ZMap.Source.GDAL
         /// 创建使用同一栅格文件的新数据源实例。
         /// </summary>
         /// <returns>新的 GDAL 数据源。</returns>
-        public override ISource Clone()
+        public GDALSource Clone()
         {
             ValidateFiles();
             _pool.AddReference();
@@ -249,7 +315,7 @@ namespace ZMap.Source.GDAL
             };
         }
 
-        public override void Dispose()
+        public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;

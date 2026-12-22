@@ -22,13 +22,13 @@ public class CompositeStyleTests : BaseTests
         var data = GetFeatures();
 
         var o = CSharpExpressionV2.Create<float?>("0.5");
-        var style1 = new FillStyle
+        var style1 = new FillSymbolizer
         {
             Antialias = true,
             Opacity = o,
             Color = CSharpExpressionV2.Create<string>("#3ed53e")
         };
-        var style2 = new LineStyle
+        var style2 = new LineSymbolizer
         {
             Opacity = CSharpExpressionV2.Create<float?>("1"),
             Width = CSharpExpressionV2.Create<int?>("2"),
@@ -50,10 +50,10 @@ public class CompositeStyleTests : BaseTests
 
         foreach (var feature in data)
         {
-            var s1 = (FillStyle)style1.Clone();
+            var s1 = (FillSymbolizer)style1.Clone();
             graphicsService.Render(Extent, feature.Geometry, s1, feature);
 
-            var s2 = (LineStyle)style2.Clone();
+            var s2 = (LineSymbolizer)style2.Clone();
             graphicsService.Render(Extent, feature.Geometry, s2, feature);
         }
 
@@ -66,14 +66,14 @@ public class CompositeStyleTests : BaseTests
     public async Task Hatching()
     {
         var data = GetFeatures();
-        var style1 = new ResourceFillStyle
+        var style1 = new ResourceFillSymbolizer
         {
             Antialias = true,
             Opacity = CSharpExpressionV2.Create<float?>("0.5f"),
             Color = CSharpExpressionV2.Create<string>("#3ed53e"),
             Uri = CSharpExpressionV2.Create<string>("shape://times")
         };
-        var style2 = new LineStyle
+        var style2 = new LineSymbolizer
         {
             Opacity = CSharpExpressionV2.Create<float?>("1"),
             Width = CSharpExpressionV2.Create<int?>("2"),

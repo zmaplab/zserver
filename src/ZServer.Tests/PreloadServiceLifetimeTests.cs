@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using ZMap.Infrastructure;
+using ZMap.Source;
 using ZMap.Source.ShapeFile;
 
 namespace ZServer.Tests;
@@ -26,8 +27,10 @@ public class PreloadServiceLifetimeTests
         var service = new PreloadService(NullLogger<PreloadService>.Instance);
         using var cancellation = new CancellationTokenSource();
         string snapshotFile = null;
-        void Observe(ShapeFileSource source)
+        void Observe(IVectorReader reader)
         {
+            var source = typeof(ShapeFileSourceProvider).GetNestedType("ShapeFileVectorReader", BindingFlags.NonPublic)!
+                .GetField("_source", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(reader)!;
             var state = typeof(ShapeFileSource).GetField("_snapshot", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .GetValue(source)!;
             snapshotFile = ((SnapshotFileSet)state.GetType().GetField("Files")!.GetValue(state)!).File;

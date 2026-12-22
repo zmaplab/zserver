@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
+using ZMap.Infrastructure;
 using ZMap.Model;
 using ZMap.Source;
 using ZServer.Secrets;
@@ -20,7 +21,7 @@ namespace ZServer.Store;
 /// </summary>
 /// <remarks>
 /// <para>
-/// 本 Store 与旧 <see cref="SourceStore"/> 并行存在，不修改旧管线；
+/// 将兼容配置转换为运行时数据源目录；
 /// 新目录由图层快照构建器消费。Provider 必须通过构造函数显式注册，
 /// 不接受任意 CLR 类型名反射。
 /// </para>
@@ -108,6 +109,8 @@ public sealed class SourceCatalogStore
         var infos = ImmutableDictionary.CreateBuilder<string, SourceInfo>(StringComparer.Ordinal);
         var sourceProviders = ImmutableDictionary.CreateBuilder<string, ISourceProvider>(StringComparer.Ordinal);
         var sourceConnections = new Dictionary<string, ResolvedConnectionProfile>(StringComparer.Ordinal);
+        var pending = new List<PendingSource>();
+        var sourceIds = new HashSet<string>(StringComparer.Ordinal);
 
         try
         {
@@ -132,7 +135,7 @@ public sealed class SourceCatalogStore
                             "source definition must be an object.");
                     }
 
-                    if (sources.ContainsKey(section.Name))
+                    if (!sourceIds.Add(section.Name))
                     {
                         throw new ModelValidationException($"sources.{section.Name}", "duplicate",
                             "source ids must be unique.");
@@ -153,12 +156,48 @@ public sealed class SourceCatalogStore
                         throw new ModelValidationException($"sources.{section.Name}.provider", "invalid",
                             "database sources require a vector provider.");
                     }
+                    if (parsed.Definition is DatabaseSourceDefinition databaseDefinition &&
+                        (!string.IsNullOrWhiteSpace(databaseDefinition.IdColumn) || !databaseDefinition.Properties.IsDefaultOrEmpty) &&
+                        !provider.SupportsSourceProperties)
+                        throw new ModelValidationException($"sources.{section.Name}." +
+                            (databaseDefinition.Properties.IsDefaultOrEmpty ? "idColumn" : "properties"), "unsupported",
+                            "the source provider cannot preserve configured ID or property columns.");
 
-                    var context = new SourceOpenContext(parsed.Connection, filePolicy, endpoints, _httpClientFactory);
-                    SourceInfo info;
+                    var remoteEndpoint = parsed.Definition is RemoteSourceDefinition remoteDefinition &&
+                                         endpointProfiles.TryGetValue(remoteDefinition.EndpointProfileId, out var profile)
+                        ? profile
+                        : null;
+                    var context = new SourceOpenContext(parsed.Connection, filePolicy, endpoints, _httpClientFactory,
+                        remoteEndpoint);
+                    pending.Add(new PendingSource(section.Name, parsed.Definition, provider, context,
+                        parsed.Connection));
+                }
+            }
+
+            foreach (var group in pending.GroupBy(item => item.Provider is IBatchSourceProvider
+                         ? (item.Provider, item.Connection?.Identity ?? string.Empty)
+                         : (item.Provider, item.SourceId)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var provider = group.First().Provider;
+                IReadOnlyDictionary<string, SourceInfo> discovered;
+                if (provider is IBatchSourceProvider batchProvider)
+                {
                     try
                     {
-                        info = await provider.DiscoverAsync(parsed.Definition, context, cancellationToken);
+                        discovered = await batchProvider.DiscoverBatchAsync(group
+                            .Select(item => new SourceDiscoveryRequest(item.SourceId, item.Definition, item.Context))
+                            .ToArray(), cancellationToken);
+                    }
+                    catch (DatasetValidationException exception)
+                    {
+                        var items = group.ToArray();
+                        var item = exception.DatasetIndex >= 0 && exception.DatasetIndex < items.Length
+                            ? items[exception.DatasetIndex] : items[0];
+                        var field = exception.ParamName is "Table" or "Geometry" or "Id" or "Properties" or "Where"
+                            ? "." + exception.ParamName : string.Empty;
+                        throw new ModelValidationException(
+                            $"sources.{item.SourceId}{field}", "invalid", "source dataset validation failed.");
                     }
                     catch (OperationCanceledException)
                     {
@@ -168,54 +207,42 @@ public sealed class SourceCatalogStore
                     {
                         throw;
                     }
-                    catch (NotSupportedException exception)
+                    catch (NotSupportedException)
                     {
-                        throw new ModelValidationException($"sources.{section.Name}.provider", "unsupported",
-                            exception.Message);
+                        throw new ModelValidationException($"sources.{group.First().SourceId}.provider",
+                            "unsupported", "source discovery is unsupported.");
                     }
-                    catch (ArgumentException exception)
+                    catch (ArgumentException)
                     {
-                        throw new ModelValidationException($"sources.{section.Name}", "invalid", exception.Message);
+                        throw new ModelValidationException($"sources.{group.First().SourceId}", "invalid",
+                            "source discovery arguments are invalid.");
                     }
                     catch (Exception)
                     {
-                        throw new ModelValidationException($"sources.{section.Name}", "invalid",
+                        throw new ModelValidationException($"sources.{group.First().SourceId}", "invalid",
                             "source discovery failed.");
                     }
+                }
+                else
+                {
+                    var single = new Dictionary<string, SourceInfo>(StringComparer.Ordinal);
+                    foreach (var item in group)
+                        single[item.SourceId] = await DiscoverSingleAsync(item, cancellationToken);
+                    discovered = single;
+                }
 
-                    if (info == null)
-                    {
-                        throw new ModelValidationException($"sources.{section.Name}", "invalid",
+                foreach (var item in group)
+                {
+                    if (discovered == null || !discovered.TryGetValue(item.SourceId, out var info) || info == null)
+                        throw new ModelValidationException($"sources.{item.SourceId}", "invalid",
                             "source discovery returned no metadata.");
-                    }
-
-                    var expectedSrid = parsed.Definition switch
-                    {
-                        DatabaseSourceDefinition database => database.SourceSrid,
-                        FileSourceDefinition file => file.SourceSrid,
-                        RemoteSourceDefinition remote => remote.SourceSrid,
-                        _ => null
-                    };
-                    if (expectedSrid.HasValue && info.Srid.HasValue && expectedSrid.Value != info.Srid.Value)
-                    {
-                        throw new ModelValidationException($"sources.{section.Name}.sourceSrid", "invalid",
-                            "configured SRID conflicts with discovered SRID.");
-                    }
-
-                    if (!info.Srid.HasValue && expectedSrid.HasValue)
-                    {
-                        info = info with { Srid = expectedSrid.Value };
-                    }
-
-                    ModelValidation.ValidateSourceInfo(info, $"sources.{section.Name}");
-
-                    sources.Add(section.Name, parsed.Definition);
-                    infos.Add(section.Name, info);
-                    sourceProviders.Add(section.Name, provider);
-                    if (parsed.Connection != null)
-                    {
-                        sourceConnections.Add(section.Name, parsed.Connection);
-                    }
+                    info = NormalizeSourceInfo(item, info);
+                    ModelValidation.ValidateSourceInfo(info, $"sources.{item.SourceId}");
+                    sources.Add(item.SourceId, item.Definition);
+                    infos.Add(item.SourceId, info);
+                    sourceProviders.Add(item.SourceId, item.Provider);
+                    if (item.Connection != null)
+                        sourceConnections.Add(item.SourceId, item.Connection);
                 }
             }
 
@@ -228,10 +255,57 @@ public sealed class SourceCatalogStore
         {
             foreach (var connection in connections.Values.Distinct())
             {
-                connection.Dispose();
+                ResourceDisposal.DisposeSafely(connection);
             }
 
             throw;
+        }
+
+        async Task<SourceInfo> DiscoverSingleAsync(PendingSource item, CancellationToken token)
+        {
+            try
+            {
+                return await item.Provider.DiscoverAsync(item.Definition, item.Context, token);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (ModelValidationException)
+            {
+                throw;
+            }
+            catch (NotSupportedException exception)
+            {
+                throw new ModelValidationException($"sources.{item.SourceId}.provider", "unsupported",
+                    exception.Message);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new ModelValidationException($"sources.{item.SourceId}", "invalid", exception.Message);
+            }
+            catch (Exception)
+            {
+                throw new ModelValidationException($"sources.{item.SourceId}", "invalid",
+                    "source discovery failed.");
+            }
+        }
+
+        static SourceInfo NormalizeSourceInfo(PendingSource item, SourceInfo info)
+        {
+            var expectedSrid = item.Definition switch
+            {
+                DatabaseSourceDefinition database => database.SourceSrid,
+                FileSourceDefinition file => file.SourceSrid,
+                RemoteSourceDefinition remote => remote.SourceSrid,
+                _ => null
+            };
+            if (expectedSrid.HasValue && info.Srid.HasValue && expectedSrid.Value != info.Srid.Value)
+                throw new ModelValidationException($"sources.{item.SourceId}.sourceSrid", "invalid",
+                    "configured SRID conflicts with discovered SRID.");
+            return !info.Srid.HasValue && expectedSrid.HasValue
+                ? info with { Srid = expectedSrid.Value }
+                : info;
         }
     }
 
@@ -553,7 +627,7 @@ public sealed class SourceCatalogStore
             case SourceStorageKind.Database:
                 EnsureKnownFields(section, path, "provider", "type", "profile", "connectionProfileId",
                     "connectionString", "name", "tableOrView", "table", "schema", "geometryColumn",
-                    "geometry", "idColumn", "id", "sourceSrid", "srid");
+                    "geometry", "idColumn", "id", "properties", "sourceSrid", "srid");
                 break;
             case SourceStorageKind.File:
                 EnsureKnownFields(section, path, "provider", "type", "name", "file", "uri", "format",
@@ -637,7 +711,10 @@ public sealed class SourceCatalogStore
         throw new ModelValidationException($"{path}.provider", "required", "provider is required.");
     }
 
-    private static string MapProviderText(string providerText)
+    /// <summary>将支持的新旧 Provider 名称映射到 V2 稳定标识；未知名称返回 null。</summary>
+    /// <param name="providerText">非空的配置 Provider 名称或旧 CLR 类型名。</param>
+    /// <returns>稳定标识；不支持的名称返回 null。</returns>
+    internal static string MapProviderText(string providerText)
     {
         var normalized = providerText.Trim();
         if (normalized.Contains("PostgreSource", StringComparison.OrdinalIgnoreCase))
@@ -684,6 +761,10 @@ public sealed class SourceCatalogStore
         {
             throw new ModelValidationException($"{path}.tableOrView", "required", "table or view is required.");
         }
+        var propertiesToken = section["properties"];
+        if (propertiesToken != null && propertiesToken.Type != JTokenType.Null &&
+            (propertiesToken is not JArray array || array.Any(value => value.Type != JTokenType.String)))
+            throw new ModelValidationException($"{path}.properties", "invalid", "source properties must be a string array.");
 
         return new DatabaseSourceDefinition
         {
@@ -694,6 +775,9 @@ public sealed class SourceCatalogStore
             TableOrView = table,
             GeometryColumn = section.Value<string>("geometryColumn") ?? section.Value<string>("geometry"),
             IdColumn = section.Value<string>("idColumn") ?? section.Value<string>("id"),
+            Properties = propertiesToken is JArray properties
+                ? properties.Select(value => value.Value<string>()).ToImmutableArray()
+                : ImmutableArray<string>.Empty,
             SourceSrid = section.Value<int?>("sourceSrid") ?? section.Value<int?>("srid")
         };
     }
@@ -960,4 +1044,7 @@ public sealed class SourceCatalogStore
 
     private sealed record ParsedSource(SourceDefinition Definition, string ProviderId,
         ResolvedConnectionProfile Connection);
+
+    private sealed record PendingSource(string SourceId, SourceDefinition Definition,
+        ISourceProvider Provider, SourceOpenContext Context, ResolvedConnectionProfile Connection);
 }

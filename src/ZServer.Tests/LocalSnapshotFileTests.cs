@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,9 +11,12 @@ using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap.Infrastructure;
-using ZMap.Ogc;
+using ZMap.Source;
 using ZMap.Source.CloudOptimizedGeoTIFF;
 using ZMap.Source.ShapeFile;
+using ZServer.Model;
+using ZServer.Runtime;
+using ZServer.Secrets;
 using ZServer.Store;
 
 namespace ZServer.Tests;
@@ -120,11 +124,15 @@ public class LocalSnapshotFileTests
                 ["layers"] = new JObject { ["buildings"] = new JObject { ["source"] = "buildings" } }
             };
             var services = new ServiceCollection();
-            services.AddSingleton(provider => new ConfigurationSnapshots(provider, () => new GridSetStore(),
-                () => new SldStore("unconfigured-sld")));
+            services.AddSingleton(new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+            {
+                var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
+                var model = await store.BuildAsync(configurations, cancellationToken);
+                return new RuntimeSnapshotBuilder().Build(model, version);
+            }));
             using var container = services.BuildServiceProvider();
-            var snapshots = container.GetRequiredService<ConfigurationSnapshots>();
-            var refresher = new RefreshConfigService(container);
+            var snapshots = container.GetRequiredService<RuntimeSnapshots>();
+            var refresher = new RefreshConfigService(container, "unconfigured-sld");
             var provider = new FixedConfiguration(configuration);
             await refresher.RefreshAsync(provider, NullLogger.Instance);
             using var old = snapshots.Acquire();
@@ -134,23 +142,13 @@ public class LocalSnapshotFileTests
             File.Move(replacement, Path.ChangeExtension(path, ".dbf"), overwrite: true);
             await refresher.RefreshAsync(provider, NullLogger.Instance);
             using var current = snapshots.Acquire();
-            Assert.NotEqual(old.Version, current.Version);
-            var oldLayer = Assert.Single((await old.LayerQuery.GetLayersAsync(
-                [new LayerQuery(null, "buildings", null)], new AllowAllPermissionService(), "old")).Layers);
-            var newLayer = Assert.Single((await current.LayerQuery.GetLayersAsync(
-                [new LayerQuery(null, "buildings", null)], new AllowAllPermissionService(), "new")).Layers);
-            try
-            {
-                var oldHeights = await Heights((ShapeFileSource)oldLayer.Source);
-                var newHeights = await Heights((ShapeFileSource)newLayer.Source);
-                Assert.Contains(oldHeights, value => value != "999");
-                Assert.All(newHeights, value => Assert.Equal("999", value));
-            }
-            finally
-            {
-                oldLayer.Source.Dispose();
-                newLayer.Source.Dispose();
-            }
+            Assert.NotEqual(old.Snapshot.Version, current.Snapshot.Version);
+            var oldHeights = await Heights(old.Snapshot.Model.Sources);
+            var newHeights = await Heights(current.Snapshot.Model.Sources);
+            Assert.NotEmpty(oldHeights);
+            Assert.Equal(oldHeights.Count, newHeights.Count);
+            Assert.Contains(oldHeights, value => value != "999");
+            Assert.All(newHeights, value => Assert.Equal("999", value));
         }
         finally
         {
@@ -175,6 +173,22 @@ public class LocalSnapshotFileTests
         var values = new List<string>();
         await foreach (var feature in source.GetFeaturesAsync(new Envelope(-1e12, 1e12, -1e12, 1e12), null))
             values.Add(Convert.ToString(feature.GetAttributes()["height"]));
+        return values;
+    }
+
+    private static async Task<List<string>> Heights(SourceCatalog catalog)
+    {
+        var source = catalog.Sources["buildings"];
+        var info = catalog.SourceInfos["buildings"];
+        await using var reader = Assert.IsAssignableFrom<IVectorReader>(
+            await catalog.GetProvider(source).OpenAsync(source, info, catalog.CreateOpenContext("buildings"),
+                CancellationToken.None));
+        var values = new List<string>();
+        await foreach (var feature in reader.QueryAsync(
+                           new VectorReadRequest(info.Extent.Value, null, [], null, null, null), CancellationToken.None))
+        {
+            values.Add(Convert.ToString(feature.GetAttributes()["height"]));
+        }
         return values;
     }
 

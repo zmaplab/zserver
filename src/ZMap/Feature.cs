@@ -86,7 +86,7 @@ public record Feature : IDisposable
     public void Dispose()
     {
         Geometry = null;
-        _attributes.Clear();
+        _attributes?.Clear();
         _environments = null;
     }
 }

@@ -3,11 +3,14 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap.Infrastructure;
-using ZServer.Store;
+using ZMap.Model;
+using ZMap.Source.ShapeFile;
+using ZServer.Model;
+using ZServer.Runtime;
+using ZServer.Secrets;
 
 namespace ZServer.Tests;
 
@@ -19,9 +22,12 @@ public class SnapshotTileCacheTests
     [Fact]
     public async Task RetiredVersionLivesUntilLastConcurrentLease()
     {
-        using var services = new ServiceCollection().BuildServiceProvider();
-        using var snapshots = new ConfigurationSnapshots(services, () => new GridSetStore(),
-            () => new SldStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
+        using var snapshots = new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+        {
+            var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
+            var model = await store.BuildAsync(configurations, cancellationToken);
+            return new RuntimeSnapshotBuilder().Build(model, version);
+        });
         await snapshots.PublishAsync([new JObject()]);
         using var first = snapshots.Acquire();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -31,19 +37,19 @@ public class SnapshotTileCacheTests
             using var lease = snapshots.Acquire();
             entered.SetResult();
             await resume.Task;
-            var path = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, lease.Version).FullPath;
+            var path = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, lease.Snapshot.TileCacheVersion).FullPath;
             Assert.Equal("old", await File.ReadAllTextAsync(path));
         });
         await entered.Task;
-        var oldPath = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, first.Version).FullPath;
+        var oldPath = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, first.Snapshot.TileCacheVersion).FullPath;
         Directory.CreateDirectory(Path.GetDirectoryName(oldPath)!);
         await File.WriteAllTextAsync(oldPath, "old");
-        await Assert.ThrowsAsync<ArgumentException>(() =>
+        await Assert.ThrowsAsync<ModelValidationException>(() =>
             snapshots.PublishAsync([JObject.Parse("""{"layers":{"invalid":{"source":"missing"}}}""")]));
         Assert.Equal("old", await File.ReadAllTextAsync(oldPath));
         await snapshots.PublishAsync([new JObject()]);
         using var current = snapshots.Acquire();
-        var newPath = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, current.Version).FullPath;
+        var newPath = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, current.Snapshot.TileCacheVersion).FullPath;
         Directory.CreateDirectory(Path.GetDirectoryName(newPath)!);
         await File.WriteAllTextAsync(newPath, "new");
         first.Dispose();

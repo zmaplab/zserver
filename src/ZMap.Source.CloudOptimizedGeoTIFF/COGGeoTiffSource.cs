@@ -18,7 +18,7 @@ namespace ZMap.Source.CloudOptimizedGeoTIFF;
 /// rio cogeo create 北仑区.tif 北仑区_webmerc_cog.tif --blocksize 256
 /// 
 /// </summary>
-public class COGGeoTiffSource : ITiledSource, IFilePolicySource
+internal sealed class COGGeoTiffSource : IDisposable, IFilePolicySource
 {
     /// <summary>读取影像时使用的目录策略。</summary>
     public SourceFilePolicy FilePolicy { get; set; }
@@ -278,7 +278,7 @@ public class COGGeoTiffSource : ITiledSource, IFilePolicySource
         return data;
     }
 
-    public ISource Clone()
+    public COGGeoTiffSource Clone()
     {
         var clone = (COGGeoTiffSource)MemberwiseClone();
         clone._disposed = 0;
