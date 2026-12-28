@@ -63,11 +63,18 @@ public class Fill : IStyle
             throw new InvalidOperationException("SLD fill requires a fill style.");
         }
 
-        fillStyle.Color =
-            Color.BuildExpressionV2<string>(visitor, extraData);
-        fillStyle.Opacity = Opacity.BuildExpressionV2<float?>(visitor, extraData);
-
-        visitor.Push(fillStyle);
+        visitor.Push(new FillSymbolizer
+        {
+            GeometryApplicability = fillStyle.GeometryApplicability,
+            Filter = fillStyle.Filter,
+            VisibleLimit = fillStyle.VisibleLimit,
+            Antialias = fillStyle.Antialias,
+            Pattern = fillStyle.Pattern,
+            Translate = fillStyle.Translate,
+            TranslateAnchor = fillStyle.TranslateAnchor,
+            Color = Color.BuildExpressionV2<string>(visitor, extraData),
+            Opacity = Opacity.BuildExpressionV2<float?>(visitor, extraData)
+        });
 
         return null;
     }

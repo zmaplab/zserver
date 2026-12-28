@@ -9,16 +9,12 @@
 
     <ItemGroup>
         <PackageReference Include="EPPlus" Version="4.5.3.3" />
-        <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.0" />
-        <PackageReference Include="DotNetCore.Compile.Environment" Version="3.2.0" />
-<!--        <PackageReference Include="Microsoft.Data.Sqlite" Version="7.0.10" />-->
-<!--        <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="8.0.0" />-->
-<!--        <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="8.0.0" />-->
-        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+        <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.1" />
+        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
         <PackageReference Include="NetTopologySuite.IO.GeoJSON" Version="4.0.0" />
         <PackageReference Include="runtime.osx.10.10-x64.CoreCompat.System.Drawing" Version="6.0.5.128" />
         <PackageReference Include="xunit" Version="2.9.3" />
-        <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
+        <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2">
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
@@ -30,20 +26,25 @@
     </ItemGroup>
 
     <ItemGroup>
+        <ProjectReference Include="..\ZMap.Source.ShapeFile\ZMap.Source.ShapeFile.csproj" />
         <ProjectReference Include="..\ZMap.Source.CloudOptimizedGeoTIFF\ZMap.Source.CloudOptimizedGeoTIFF.csproj" />
         <ProjectReference Include="..\ZMap.DynamicCompiler\ZMap.DynamicCompiler.csproj" />
         <ProjectReference Include="..\ZMap.Renderer.SkiaSharp\ZMap.Renderer.SkiaSharp.csproj" />
-        <ProjectReference Include="..\ZServer.API\ZServer.API.csproj" />
         <ProjectReference Include="..\ZServer.Interfaces\ZServer.Interfaces.csproj" />
         <ProjectReference Include="..\ZMap.Source.Postgre\ZMap.Source.Postgre.csproj" />
         <ProjectReference Include="..\ZMap.Source.GDAL\ZMap.Source.GDAL.csproj"
                           Condition="$([System.String]::Copy('$(NETCoreSdkRuntimeIdentifier)').EndsWith('-x64'))" />
         <ProjectReference Include="..\ZServer\ZServer.csproj" />
-        <ProjectReference Include="..\ZServer.SiloHost\ZServer.SiloHost.csproj" />
+        <ProjectReference Include="..\ZServer.Grains\ZServer.Grains.csproj" />
+        <ProjectReference Include="..\ZMap.Configuration\ZMap.Configuration.csproj" />
+        <ProjectReference Include="..\ZMap.Source.Wmts\ZMap.Source.Wmts.csproj" />
     </ItemGroup>
 
     <ItemGroup>
         <None Update="fixtures\tiny-cog.tif" CopyToOutputDirectory="PreserveNewest" />
+        <None Update="conf\zserver.json">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
         <None Update="appsettings.json">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </None>

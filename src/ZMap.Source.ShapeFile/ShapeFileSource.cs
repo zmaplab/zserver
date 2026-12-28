@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -37,24 +38,37 @@ internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
 
     private static readonly CoordinateSystemFactory CoordinateSystemFactory = new();
 
+    private readonly int? _configuredSrid;
     private GeometryFactory _geometryFactory;
     private SnapshotState _snapshot;
     private int _disposed;
 
-    private sealed class SnapshotState(SnapshotFileSet files)
+    private sealed class SnapshotState(string file)
     {
-        public readonly SnapshotFileSet Files = files;
+        public readonly string File = file;
+
+        // 同一数据源实例的几何有效性只计算一次并在克隆/请求间复用。
+        public readonly ConcurrentDictionary<uint, bool> GeometryValidity = new();
         public int References = 1;
     }
 
     // ReSharper disable once InconsistentNaming
-    public ShapeFileSource(string file)
+    public ShapeFileSource(string file, int? configuredSrid = null)
     {
         File = new FileInfo(file).FullName;
-        CoordinateSystem = GetCoordinateSystem(file);
-        if (CoordinateSystem != null)
+        _configuredSrid = configuredSrid is > 0 ? configuredSrid : null;
+        if (_configuredSrid.HasValue)
         {
-            Srid = (int)CoordinateSystem.AuthorityCode;
+            // 配置文件中的 sourceSRID 优先，不依赖 .prj 的规范性。
+            Srid = _configuredSrid.Value;
+        }
+        else
+        {
+            CoordinateSystem = GetCoordinateSystem(file);
+            if (CoordinateSystem != null)
+            {
+                Srid = (int)CoordinateSystem.AuthorityCode;
+            }
         }
 
         _geometryFactory =
@@ -76,20 +90,29 @@ internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
         FilePolicy?.Validate(Path.ChangeExtension(File, ".dbf"));
         FilePolicy?.Validate(Path.ChangeExtension(File, ".shx"));
         FilePolicy?.Validate(Path.ChangeExtension(File, ".prj"));
-        var snapshot = new SnapshotState(SnapshotFileSet.Create(File, [".dbf", ".shx"], [".prj"]));
+        var snapshot = new SnapshotState(File);
         try
         {
-            CoordinateSystem = GetCoordinateSystem(snapshot.Files.File);
-            if (CoordinateSystem != null) Srid = (int)CoordinateSystem.AuthorityCode;
+            if (_configuredSrid.HasValue)
+            {
+                Srid = _configuredSrid.Value;
+            }
+            else
+            {
+                CoordinateSystem = GetCoordinateSystem(snapshot.File);
+                if (CoordinateSystem != null) Srid = (int)CoordinateSystem.AuthorityCode;
+            }
+
             _geometryFactory = NtsGeometryServices.Instance.CreateGeometryFactory(new PrecisionModel(), Srid);
-            using var dbase = new DbaseReader(Path.ChangeExtension(snapshot.Files.File, ".dbf"));
+            using var dbase = new DbaseReader(Path.ChangeExtension(snapshot.File, ".dbf"));
+            // 同一原路径文件可能已被替换，重新建立对应空间索引，避免复用旧索引。
+            Cache.Remove(snapshot.File);
             BuildSpatialIndex(snapshot);
             _snapshot = snapshot;
         }
         catch
         {
-            Cache.Remove(snapshot.Files.File);
-            snapshot.Files.Dispose();
+            Cache.Remove(snapshot.File);
             throw;
         }
         return Task.CompletedTask;
@@ -116,7 +139,7 @@ internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
         FilePolicy?.Validate(Path.ChangeExtension(File, ".dbf"));
         FilePolicy?.Validate(Path.ChangeExtension(File, ".shx"));
         if (_snapshot == null) await LoadAsync();
-        var file = _snapshot.Files.File;
+        var file = _snapshot.File;
         if (Srid == -1)
         {
             yield break;
@@ -132,7 +155,7 @@ internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
             yield break;
         }
 
-        using var mapping = _snapshot.Files.Mappings.Acquire(file);
+        using var mapping = MemoryMappedFileCache.Shared.Acquire(file);
         await using var streamReader = mapping.CreateViewStream();
         using var binaryReader = new BinaryReader(streamReader, Encoding.Unicode);
         using var dbaseFile = new DbaseReader(Path.ChangeExtension(file, ".dbf"));
@@ -163,12 +186,12 @@ internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
     // 每个私有文件版本维护独立索引，构建失败时不能发布候选。
     private static ISpatialIndex<SpatialIndexItem> BuildSpatialIndex(SnapshotState snapshot)
     {
-        var file = snapshot.Files.File;
+        var file = snapshot.File;
         lock (typeof(ShapeFileSource))
         {
             return Cache.GetOrCreate(file, entry =>
             {
-                using var mapping = snapshot.Files.Mappings.Acquire(file);
+                using var mapping = MemoryMappedFileCache.Shared.Acquire(file);
                 using var stream = mapping.CreateViewStream();
                 using var reader = new BinaryReader(stream, Encoding.Unicode);
                 var result = SpatialIndexFactory.Create(file, reader, SpatialIndexType.STRTree);
@@ -191,8 +214,6 @@ internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
         if (Interlocked.Exchange(ref _disposed, 1) != 0 || _snapshot == null ||
             Interlocked.Decrement(ref _snapshot.References) != 0)
             return;
-        Cache.Remove(_snapshot.Files.File);
-        _snapshot.Files.Dispose();
     }
 
     // public Func<Feature, bool> Predicate { get; set; }
@@ -204,7 +225,7 @@ internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
         var geometry = ReadGeometry(spatialIndexItem, binaryReader);
 
         if (geometry == null
-            || !geometry.IsValid
+            || !IsValidGeometry(spatialIndexItem.Index, geometry)
             || !queryExtent.Intersects(geometry.EnvelopeInternal))
         {
             return null;
@@ -224,6 +245,11 @@ internal sealed class ShapeFileSource : IDisposable, IFilePolicySource
 
         var feature = new Feature(geometry, dict);
         return feature;
+    }
+
+    private bool IsValidGeometry(uint index, Geometry geometry)
+    {
+        return _snapshot.GeometryValidity.GetOrAdd(index, _ => geometry.IsValid);
     }
 
     private IAttributesTable GetAttribute(DbaseReader dbaseFile, int index)

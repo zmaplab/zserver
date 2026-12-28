@@ -5,59 +5,86 @@ using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using ZMap.Infrastructure;
-using ZMap.Model;
+using ZMap.Engine.Runtime;
 using ZMap.Source.ShapeFile;
-using ZServer.Model;
-using ZServer.Runtime;
+using ZMap.Configuration;
+using ZServer.Caching;
 using ZServer.Secrets;
 
 namespace ZServer.Tests;
 
-/// <summary>验证瓦片缓存的租约生命周期与实例间安全回收。</summary>
+/// <summary>验证瓦片缓存的快照资源生命周期与实例间安全回收。</summary>
 public class SnapshotTileCacheTests
 {
-    /// <summary>并发请求持有旧租约期间保留旧瓦片，失败候选不影响现有缓存。</summary>
-    /// <returns>异步验证任务。</returns>
+    /// <summary>仅发布引擎快照不会初始化服务器侧磁盘缓存资源。</summary>
     [Fact]
-    public async Task RetiredVersionLivesUntilLastConcurrentLease()
+    public async Task EngineSnapshotDoesNotAttachTileCache()
     {
-        using var snapshots = new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+        using var snapshots = new TestRuntimeSnapshots(async (configurations, version, cancellationToken) =>
         {
             var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
             var model = await store.BuildAsync(configurations, cancellationToken);
             return new RuntimeSnapshotBuilder().Build(model, version);
         });
         await snapshots.PublishAsync([new JObject()]);
-        using var first = snapshots.Acquire();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var concurrent = Task.Run(async () =>
+        using var lease = snapshots.Acquire();
+
+        Assert.Null(lease.Snapshot.GetResource<TileCacheVersion>());
+    }
+
+    /// <summary>并发请求持有旧租约期间保留旧瓦片，失败候选不影响现有缓存。</summary>
+    /// <returns>异步验证任务。</returns>
+    [Fact]
+    public async Task RetiredVersionLivesUntilLastConcurrentLease()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "zserver-cache-lease-" + Guid.NewGuid().ToString("N"));
+        try
         {
-            using var lease = snapshots.Acquire();
-            entered.SetResult();
-            await resume.Task;
-            var path = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, lease.Snapshot.TileCacheVersion).FullPath;
-            Assert.Equal("old", await File.ReadAllTextAsync(path));
-        });
-        await entered.Task;
-        var oldPath = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, first.Snapshot.TileCacheVersion).FullPath;
-        Directory.CreateDirectory(Path.GetDirectoryName(oldPath)!);
-        await File.WriteAllTextAsync(oldPath, "old");
-        await Assert.ThrowsAsync<ModelValidationException>(() =>
-            snapshots.PublishAsync([JObject.Parse("""{"layers":{"invalid":{"source":"missing"}}}""")]));
-        Assert.Equal("old", await File.ReadAllTextAsync(oldPath));
-        await snapshots.PublishAsync([new JObject()]);
-        using var current = snapshots.Acquire();
-        var newPath = Utility.GetWmtsPath("roads", null, "image/png", "grid", "0", 0, 0, false, null, current.Snapshot.TileCacheVersion).FullPath;
-        Directory.CreateDirectory(Path.GetDirectoryName(newPath)!);
-        await File.WriteAllTextAsync(newPath, "new");
-        first.Dispose();
-        Assert.Equal("old", await File.ReadAllTextAsync(oldPath));
-        resume.SetResult();
-        await concurrent;
-        Assert.False(File.Exists(oldPath));
-        Assert.Equal("new", await File.ReadAllTextAsync(newPath));
+            using var cache = new FileTileCache(root);
+            using var snapshots = new TestRuntimeSnapshots(async (configurations, version, cancellationToken) =>
+            {
+                var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
+                var model = await store.BuildAsync(configurations, cancellationToken);
+                var snapshot = new RuntimeSnapshotBuilder().Build(model, version);
+                cache.GetOrCreateVersion(snapshot);
+                return snapshot;
+            });
+            await snapshots.PublishAsync([new JObject()]);
+            using var first = snapshots.Acquire();
+            var key = new TileCacheKey("roads", null, "image/png", "grid", "0", 0, 0, false);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var concurrent = Task.Run(async () =>
+            {
+                using var lease = snapshots.Acquire();
+                entered.SetResult();
+                await resume.Task;
+                var path = cache.GetPath(key, lease.Snapshot.GetResource<TileCacheVersion>());
+                Assert.Equal("old", await File.ReadAllTextAsync(path));
+            });
+            await entered.Task;
+            var oldPath = cache.GetPath(key, first.Snapshot.GetResource<TileCacheVersion>());
+            Directory.CreateDirectory(Path.GetDirectoryName(oldPath)!);
+            await File.WriteAllTextAsync(oldPath, "old");
+            await Assert.ThrowsAsync<ZMap.Model.ModelValidationException>(() =>
+                snapshots.PublishAsync([JObject.Parse("""{"layers":{"invalid":{"source":"missing"}}}""")]));
+            Assert.Equal("old", await File.ReadAllTextAsync(oldPath));
+            await snapshots.PublishAsync([new JObject()]);
+            using var current = snapshots.Acquire();
+            var newPath = cache.GetPath(key, current.Snapshot.GetResource<TileCacheVersion>());
+            Directory.CreateDirectory(Path.GetDirectoryName(newPath)!);
+            await File.WriteAllTextAsync(newPath, "new");
+            first.Dispose();
+            Assert.Equal("old", await File.ReadAllTextAsync(oldPath));
+            resume.SetResult();
+            await concurrent;
+            Assert.False(File.Exists(oldPath));
+            Assert.Equal("new", await File.ReadAllTextAsync(newPath));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
     }
 
     /// <summary>启动清理跳过持锁实例，在锁释放后回收其陈旧目录。</summary>
@@ -67,18 +94,18 @@ public class SnapshotTileCacheTests
         var root = Path.Combine(Path.GetTempPath(), "zserver-versions-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var first = new SnapshotTileCache(root);
+            var first = new TileCacheCleanupService(root);
             var version = first.NewVersion().Split('-');
             var directory = Path.Combine(root, version[0], version[1]);
             Directory.CreateDirectory(directory);
             File.WriteAllText(Path.Combine(directory, "tile"), "active");
-            using (var second = new SnapshotTileCache(root))
+            using (var second = new TileCacheCleanupService(root))
             {
                 second.Sweep();
                 Assert.True(File.Exists(Path.Combine(directory, "tile")));
             }
             first.Dispose();
-            using (var third = new SnapshotTileCache(root))
+            using (var third = new TileCacheCleanupService(root))
                 Assert.True(SpinWait.SpinUntil(() =>
                 {
                     third.Sweep();
@@ -100,7 +127,7 @@ public class SnapshotTileCacheTests
         var childRoot = Environment.GetEnvironmentVariable(key);
         if (childRoot != null)
         {
-            using var owner = new SnapshotTileCache(childRoot);
+            using var owner = new TileCacheCleanupService(childRoot);
             var parts = owner.NewVersion().Split('-');
             var path = Path.Combine(childRoot, parts[0], parts[1]);
             Directory.CreateDirectory(path);
@@ -134,7 +161,7 @@ public class SnapshotTileCacheTests
                 await Task.Delay(25, timeout.Token);
             }
             var owner = (await File.ReadAllTextAsync(ready)).Trim();
-            using (var active = new SnapshotTileCache(root))
+            using (var active = new TileCacheCleanupService(root))
             {
                 for (var i = 0; i < 10; i++)
                 {
@@ -146,7 +173,7 @@ public class SnapshotTileCacheTests
             process.Kill(true);
             await process.WaitForExitAsync(timeout.Token);
             await Task.WhenAll(output, error);
-            using (var restarted = new SnapshotTileCache(root))
+            using (var restarted = new TileCacheCleanupService(root))
                 Assert.True(SpinWait.SpinUntil(() =>
                 {
                     restarted.Sweep();
@@ -160,19 +187,20 @@ public class SnapshotTileCacheTests
         }
     }
 
-    /// <summary>暂时性初始化异常不会永久缓存，后续调用可正常创建实例。</summary>
+    /// <summary>暂时性初始化异常不会永久缓存，后续调用可正常创建版本。</summary>
     [Fact]
     public void FailedInitializationCanBeRetried()
     {
         var root = Path.Combine(Path.GetTempPath(), "zserver-retry-" + Guid.NewGuid().ToString("N"));
         File.WriteAllText(root, "blocking file");
-        var holder = new SnapshotTileCache.SharedHolder(() => new SnapshotTileCache(root));
         try
         {
-            Assert.Throws<IOException>(() => holder.Get());
+            using var cache = new FileTileCache(root);
+            Assert.Throws<IOException>(() => cache.CreateVersion());
             File.Delete(root);
-            using var cache = holder.Get();
-            Assert.Same(cache, holder.Get());
+            using var first = cache.CreateVersion();
+            using var second = cache.CreateVersion();
+            Assert.NotEqual(first.Value, second.Value);
         }
         finally
         {
@@ -189,7 +217,7 @@ public class SnapshotTileCacheTests
         var attempts = 0;
         try
         {
-            using var cache = new SnapshotTileCache(root, path =>
+            using var cache = new TileCacheCleanupService(root, path =>
             {
                 if (Interlocked.Increment(ref attempts) == 1) throw new IOException("transient failure");
                 Directory.Delete(path, true);
@@ -248,7 +276,7 @@ public class SnapshotTileCacheTests
                 await Task.Delay(25, timeout.Token);
             }
             await Task.Delay(TimeSpan.FromSeconds(6), timeout.Token);
-            using (var cache = await Task.Run(() => new SnapshotTileCache(root), timeout.Token).WaitAsync(TimeSpan.FromSeconds(3)))
+            using (var cache = await Task.Run(() => new TileCacheCleanupService(root), timeout.Token).WaitAsync(TimeSpan.FromSeconds(3)))
                 Assert.NotNull(cache.NewVersion());
             await File.WriteAllTextAsync(Path.Combine(root, "gate-stop"), "", timeout.Token);
             await process.WaitForExitAsync(timeout.Token);

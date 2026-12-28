@@ -29,13 +29,13 @@ public class PropertyIsLikeType : ComparisonOpsType
     public override object Accept(IFilterVisitor visitor, object extraData)
     {
         visitor.VisitObject(PropertyName, extraData);
-        var propertyExpression = (CSharpExpressionV2)visitor.Pop();
+        var propertyExpression = (CSharpExpression)visitor.Pop();
 
         visitor.VisitObject(Literal, extraData);
-        var literalExpression = (CSharpExpressionV2)visitor.Pop();
+        var literalExpression = (CSharpExpression)visitor.Pop();
 
         throw new NotImplementedException();
-        // visitor.Push(ZMap.Style.CSharpExpressionV2.Create<bool>(
+        // visitor.Push(ZMap.Style.CSharpExpression.Create<bool>(
         //     $"ZMap.SLD.Filter.Methods.Like({propertyExpression.Expression}, {literalExpression.Expression}, \"{WildCard}\", \"{SingleChar}\", \"{EscapeChar}\")"));
         
     }

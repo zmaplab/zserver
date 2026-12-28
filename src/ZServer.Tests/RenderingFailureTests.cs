@@ -3,7 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
-using ZServer.Runtime;
+using ZServer.Caching;
 
 namespace ZServer.Tests;
 
@@ -20,11 +20,11 @@ public class RenderingFailureTests
         try
         {
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                RuntimeWmtsRenderService.WriteCacheAsync(path, new MemoryStream(), CancellationToken.None));
+                FileTileCache.WriteCacheAsync(path, new MemoryStream(), CancellationToken.None));
             Assert.False(File.Exists(path));
 
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                RuntimeWmtsRenderService.WriteCacheAsync(path, Stream.Null, CancellationToken.None));
+                FileTileCache.WriteCacheAsync(path, Stream.Null, CancellationToken.None));
             Assert.False(File.Exists(path));
         }
         finally

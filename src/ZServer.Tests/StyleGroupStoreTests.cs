@@ -9,7 +9,7 @@ using ZMap;
 using ZMap.DynamicCompiler;
 using ZMap.Infrastructure;
 using ZMap.Style;
-using ZServer.Store;
+using ZMap.Configuration.Stores;
 
 namespace ZServer.Tests;
 
@@ -52,9 +52,9 @@ public class StyleGroupStoreTests
         Assert.NotNull(styleGroup);
         Assert.Equal("DI_规划道路中线", styleGroup.Name);
         Assert.Equal("DI_规划道路中线 description", styleGroup.Description);
-        Assert.Equal(500, styleGroup.MinZoom);
-        Assert.Equal(128000, styleGroup.MaxZoom);
-        Assert.Equal(ZoomUnits.Scale, styleGroup.ZoomUnit);
+        Assert.Equal(500, styleGroup.VisibleLimit.Value.MinValue);
+        Assert.Equal(128000, styleGroup.VisibleLimit.Value.MaxValue);
+        Assert.Equal(ZMap.Model.VisibleLimitUnits.Scale, styleGroup.VisibleLimit.Value.Units);
         Assert.Equal(3, styleGroup.Symbolizers.Length);
         var fillStyle = Assert.IsType<FillSymbolizer>(styleGroup.Symbolizers[0]);
         var lineStyle = Assert.IsAssignableFrom<LineSymbolizer>(styleGroup.Symbolizers[1]);
@@ -75,7 +75,7 @@ public class StyleGroupStoreTests
         Assert.True(fillStyle.Filter.Evaluate(feature));
         Assert.True(lineStyle.Filter.Evaluate(feature) is not null);
 
-        CSharpExpressionV2<bool?> c = null;
+        CSharpExpression<bool?> c = null;
         Assert.Null(c);
 
         Assert.False(textStyle.Filter.Evaluate(feature));

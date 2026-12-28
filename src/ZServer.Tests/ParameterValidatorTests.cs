@@ -115,4 +115,37 @@ public class ParameterValidatorTests
 
         Assert.Null(result.Code);
     }
+
+    /// <summary>WMS 1.3.0 的 EPSG:4326 BBOX 按纬度、经度输入并转换为内部经度、纬度范围。</summary>
+    [Fact]
+    public void Wms130UsesEpsg4326AxisOrder()
+    {
+        var legacy = ParameterValidator.VerifyAndBuildWmsGetMapArguments(
+            "layer", "EPSG:4326", "10,20,30,40", 256, 256, "image/png", null, null, "1.1.1");
+        var modern = ParameterValidator.VerifyAndBuildWmsGetMapArguments(
+            "layer", "EPSG:4326", "10,20,30,40", 256, 256, "image/png", null, null, "1.3.0");
+
+        Assert.Null(legacy.Code);
+        Assert.Null(modern.Code);
+        Assert.Equal((10d, 20d, 30d, 40d), (
+            legacy.Parameters.Envelope.MinX,
+            legacy.Parameters.Envelope.MinY,
+            legacy.Parameters.Envelope.MaxX,
+            legacy.Parameters.Envelope.MaxY));
+        Assert.Equal((20d, 10d, 40d, 30d), (
+            modern.Parameters.Envelope.MinX,
+            modern.Parameters.Envelope.MinY,
+            modern.Parameters.Envelope.MaxX,
+            modern.Parameters.Envelope.MaxY));
+    }
+
+    /// <summary>不支持的 WMS 版本必须在协议参数边界被拒绝。</summary>
+    [Fact]
+    public void RejectsUnsupportedWmsVersion()
+    {
+        var result = ParameterValidator.VerifyAndBuildWmsGetMapArguments(
+            "layer", "EPSG:3857", "0,0,1,1", 256, 256, "image/png", null, null, "1.0.0");
+
+        Assert.Equal("InvalidVersion", result.Code);
+    }
 }

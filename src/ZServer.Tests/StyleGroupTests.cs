@@ -23,7 +23,7 @@ public class StyleGroupTests
         var style = CreateStyle();
         var group = new StyleRule
         {
-            Filter = new CSharpExpressionV2<bool?>(_ => false),
+            Filter = new CSharpExpression<bool?>(_ => false),
             Symbolizers = [style]
         };
 
@@ -41,7 +41,7 @@ public class StyleGroupTests
         var trueFilterStyle = CreateStyle();
         var trueFilterGroup = new StyleRule
         {
-            Filter = new CSharpExpressionV2<bool?>(_ => true),
+            Filter = new CSharpExpression<bool?>(_ => true),
             Symbolizers = [trueFilterStyle]
         };
 
@@ -80,13 +80,13 @@ public class StyleGroupTests
     public void ReuseAndCleanMatchesCloneResults()
     {
         var template = new StyleRule { Symbolizers = [CreateStyle()] };
-        var reusedGroup = template.Clone();
+        var reusedGroup = template.CloneForRuntime();
         var baselineValues = new List<string>();
         var reusedValues = new List<string>();
 
         foreach (var color in new[] { "red", "blue", "green" })
         {
-            var baselineGroup = template.Clone();
+            var baselineGroup = template.CloneForRuntime();
             baselineValues.Add(((FillSymbolizer)baselineGroup.Symbolizers[0]).Color.Evaluate(CreateFeature(color)));
             reusedValues.Add(((FillSymbolizer)reusedGroup.Symbolizers[0]).Color.Evaluate(CreateFeature(color)));
         }
@@ -119,7 +119,7 @@ public class StyleGroupTests
     {
         return new FillSymbolizer
         {
-            Color = new CSharpExpressionV2<string>(feature => (string)feature["color"])
+            Color = new CSharpExpression<string>(feature => (string)feature["color"])
         };
     }
 

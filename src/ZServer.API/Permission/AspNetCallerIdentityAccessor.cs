@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using ZMap.Permission;
-using ZServer.Grains.Permission;
+using ZServer.Interfaces.Permission;
 
 namespace ZServer.API.Permission;
 
@@ -16,14 +16,14 @@ public sealed class AspNetCallerIdentityAccessor(IHttpContextAccessor httpContex
     /// <returns>调用者身份或 null。</returns>
     public async ValueTask<CallerIdentity> GetAsync()
     {
-        var propagated = OrleansCallerIdentityAccessor.Read();
+        var propagated = OrleansCallerContext.Read();
         if (propagated != null)
         {
             return propagated;
         }
 
         var context = httpContextAccessor.HttpContext;
-        if (context?.User?.Identity?.IsAuthenticated != true)
+        if (context?.User.Identity?.IsAuthenticated != true)
         {
             return null;
         }

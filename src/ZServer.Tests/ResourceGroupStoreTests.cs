@@ -2,8 +2,8 @@ using System.IO;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using ZMap.Source.Providers;
-using ZServer.Model;
+using ZMap.Source.Wmts;
+using ZMap.Configuration;
 using ZServer.Secrets;
 
 namespace ZServer.Tests;

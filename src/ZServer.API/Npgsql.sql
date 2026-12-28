@@ -398,6 +398,8 @@ VALUES ('CleanupDefunctSiloEntriesKey', '
 
 ---- Persistence
 
+-- ConfigurationGrain 的 ConfigurationStorage 命名 provider 复用通用 OrleansStorage 表与下列查询。
+-- 脚本可重复执行；已有集群数据库重新执行本脚本即可补齐缺失的 DeleteStorageKey 查询。
 CREATE TABLE if not exists OrleansStorage
 (
     grainidhash            integer                     NOT NULL,
@@ -590,6 +592,22 @@ VALUES ('ClearStorageKey', '
         AND ServiceId = @ServiceId AND @ServiceId IS NOT NULL
         AND Version IS NOT NULL AND Version = @GrainStateVersion AND @GrainStateVersion IS NOT NULL
     Returning Version as NewGrainStateVersion
+')
+    ON CONFLICT (QueryKey) do nothing;
+
+INSERT INTO OrleansQuery(QueryKey, QueryText)
+VALUES ('DeleteStorageKey', '
+    DELETE FROM OrleansStorage
+    WHERE
+        GrainIdHash = @GrainIdHash AND @GrainIdHash IS NOT NULL
+        AND GrainTypeHash = @GrainTypeHash AND @GrainTypeHash IS NOT NULL
+        AND GrainIdN0 = @GrainIdN0 AND @GrainIdN0 IS NOT NULL
+        AND GrainIdN1 = @GrainIdN1 AND @GrainIdN1 IS NOT NULL
+        AND GrainTypeString = @GrainTypeString AND @GrainTypeString IS NOT NULL
+        AND ((@GrainIdExtensionString IS NOT NULL AND GrainIdExtensionString IS NOT NULL AND GrainIdExtensionString = @GrainIdExtensionString) OR @GrainIdExtensionString IS NULL AND GrainIdExtensionString IS NULL)
+        AND ServiceId = @ServiceId AND @ServiceId IS NOT NULL
+        AND Version IS NOT NULL AND Version = @GrainStateVersion AND @GrainStateVersion IS NOT NULL
+    Returning Version + 1 as NewGrainStateVersion
 ')
     ON CONFLICT (QueryKey) do nothing;
 

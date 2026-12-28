@@ -7,12 +7,12 @@ public static class ParameterValueListExtensions
         return parameters?.FirstOrDefault(x => x?.Name == name);
     }
 
-    public static CSharpExpressionV2<T> BuildExpressionV2<T>(this ParameterValue parameter, IStyleVisitor visitor,
+    public static CSharpExpression<T> BuildExpressionV2<T>(this ParameterValue parameter, IStyleVisitor visitor,
         object extraData)
     {
         if (parameter == null)
         {
-            return new CSharpExpressionV2<T>(null);
+            return new CSharpExpression<T>(null);
         }
         else
         {
@@ -20,10 +20,10 @@ public static class ParameterValueListExtensions
             var value = visitor.Pop();
             if (value == null)
             {
-                return new CSharpExpressionV2<T>(null);
+                return new CSharpExpression<T>(null);
             }
 
-            return CSharpExpressionV2.Create<T>(value.ToString());
+            return CSharpExpression.Create<T>(value.ToString());
 
             // var type = typeof(T);
             // Type valueType;
@@ -72,13 +72,13 @@ public static class ParameterValueListExtensions
     //     }
     // }
 
-    public static CSharpExpressionV2<T> BuildArrayExpressionV2<T>(this ParameterValue parameter,
+    public static CSharpExpression<T> BuildArrayExpressionV2<T>(this ParameterValue parameter,
         IExpressionVisitor visitor,
         object extraData)
     {
         if (parameter == null)
         {
-            return new CSharpExpressionV2<T>(null);
+            return new CSharpExpression<T>(null);
         }
         else
         {
@@ -91,7 +91,7 @@ public static class ParameterValueListExtensions
                 }
 
                 var result = visitor.Pop();
-                if (result is CSharpExpressionV2<T>)
+                if (result is CSharpExpression<T>)
                 {
                     // return result as CSharpExpression<T[]> ?? CSharpExpression<T[]>.New(null, expression.Expression);
                     return result;
@@ -102,7 +102,7 @@ public static class ParameterValueListExtensions
 
             if (string.IsNullOrWhiteSpace(text))
             {
-                return new CSharpExpressionV2<T>(null);
+                return new CSharpExpression<T>(null);
             }
 
             var array = typeof(T) == typeof(float[])
@@ -110,7 +110,7 @@ public static class ParameterValueListExtensions
                     .Select(x => float.Parse(x, System.Globalization.CultureInfo.InvariantCulture)
                         .ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "f"))
                 : text.Replace(' ', ',');
-            return CSharpExpressionV2.Create<T>($$"""
+            return CSharpExpression.Create<T>($$"""
                                                new {{typeof(T).FullName}} { {{array}} }
                                                """);
         }

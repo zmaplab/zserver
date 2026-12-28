@@ -123,3 +123,14 @@ git status --short
 - 矩阵缩放修复后的 macOS 全量验证：Debug 和 Release 均构建成功，测试各 698 通过、5 跳过（实际测试目标 net11.0）。PostGIS 未配置、GDAL Linux 原生运行时在本机不可用；另有两个既有测试跳过。构建分别产生 21 和 36 条警告。
 - 独立 OCR 复核在不包含三个受保护文件的隔离副本中执行，首次报告 225 条意见，131 个所选项目中 7 个失败；补充复核的 28 个项目中 4 个失败，两次均存在工具读取错误，故不代表完整复核。补充复核仅包含所选文件的合成提交，部分缺少接口或编译失败的意见与实际工作区及成功构建矛盾。人工核实后修复 WMS 本地能力文档响应流未释放、WMTS 缓存无法处理不可定位输出流，以及直接渲染矩阵缩放误用源比例尺；相关定向测试 45 项通过。
 - 文档提交为 `92d0178`，相互依赖的旧路径删除和调用方迁移合并为可构建的原子代码提交 `8e3039b`，未按原计划逐删除步骤拆分。独立复核仍不完整，任务保持进行中且未归档。
+
+## 2026-12-28 追加修复进度
+
+- 已确认并实现：`sources.<id>.overlapOperator`（`&&` / `ST_Intersects`）与旧 `sourceOverlapOperator` 迁移错误；`RefreshConfigService` 失败日志输出脱敏后的可定位校验消息。
+- 已实现 WMTS/XYZ API 入口本地缓存快捷路径：`RuntimeWmtsRenderService.TryGetCachedTileAsync` 复用格式、矩阵、目标选择与授权流程；`TileDispatcher` 命中直接流式返回，未命中回退 Grain，成功响应按未变化快照回填 API 本地缓存。
+- 已移除 ShapeFile/COG/GDAL 的快照私有文件复制（`SnapshotFileSet` 删除），改为原路径读取；`.sidx` 按源文件时间戳复用/重建并支持只读目录回退内存索引；COG 瓦片缓存身份包含原文件大小/修改时间摘要。
+- 已实现 PostGIS 发现元数据跨候选/快照缓存（连接摘要 + 表 + 几何列，30 分钟绝对过期）；恢复 `BaseSqlCache`（结构键 + 固定过滤参数模板，1 分钟过期）。
+- 已实现 Marker/Pattern 图片进程级全局缓存（128 项、30 分钟空闲过期），保留路径策略校验。
+- 颜色输入确认按标准 CSS RGBA 顺序解释（`#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA`），不再兼容 main 的 Skia `#AARRGGBB` 解释；补齐四位短格式 `#RGBA` 的转换与测试，默认 opacity=1 且颜色 alpha × opacity。`StyleSheetTests` Debug/Release 定向 44 项通过。
+- 已补充定向测试与文档：`ConfigurationModelTests`、`PostgreProjectionCompatibilityTests`、`PostgreDiscoveryCacheTests`、`ConfigurationDiagnosticsTests`、`RuntimeWmtsCapabilitiesTests`、`LocalSnapshotFileTests`、`PreloadServiceLifetimeTests`、`SymbolImageCacheTests`、`Host.Tests.WmtsLocalCacheTests`（假 Grain 验证第二次 API 请求不再调用 Grain），并更新 `V2/v2升级与运维指南.md`、`V2/ZServer完整使用文档.md` 与分层 `AGENTS.md`。
+- Debug/Release 解决方案构建均通过；`ZServer.Host.Tests` Release 全量 30 通过、0 失败、0 跳过；`ZServer.Tests` Release 全量 814 通过、1 失败（既有外部 PostgreSQL `192.168.100.254:5432` 无法连接，非本次改动）、5 跳过（GDAL x64/外部配置/既有跳过项）。

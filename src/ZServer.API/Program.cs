@@ -1,10 +1,9 @@
 using System;
 using System.IO;
-using System.Net.Http;
-using System.Text;
+using System.Security.Claims;
 using System.Threading.Tasks;
-using Dapper;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -13,38 +12,23 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using NetTopologySuite;
-using NetTopologySuite.Geometries;
-using NetTopologySuite.Geometries.Implementation;
+using Microsoft.Extensions.Options;
 using NetTopologySuite.IO.Converters;
 using Orleans.Configuration;
 using Orleans.Dashboard;
 using Serilog;
-using ZMap;
-using ZMap.DynamicCompiler;
 using ZMap.Infrastructure;
 using ZMap.Permission;
-using ZMap.Source;
-using ZMap.Source.CloudOptimizedGeoTIFF;
-using ZMap.Source.Postgre;
-using ZMap.Source.ShapeFile;
-using ZMap.Source.Providers;
-// using ZMap.DynamicCompiler;
-using ZMap.Renderer.SkiaSharp.Utilities;
 using ZServer.API.Authentication;
+using ZServer.API.Execution;
 using ZServer.API.Features;
 using ZServer.API.Filters;
+using ZServer.API.Handlers;
 using ZServer.API.Middlewares;
 using ZServer.API.Permission;
+using ZServer.Hosting;
 using ZServer.Permission;
-using ZServer.Model;
-using ZServer.Runtime;
-using ZServer.Secrets;
 using ZServer.Silo;
-using ZServer.Store;
-
-#if !DEBUG
-#endif
 
 namespace ZServer.API;
 
@@ -61,31 +45,21 @@ public class Program
     /// <param name="args"></param>
     public static async Task Main(string[] args)
     {
+        ZServerHostingExtensions.InitializeRuntime();
         Utility.PrintInfo();
 
         // FixOrleansPublishSingleFileIssue();
 
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        NtsGeometryServices.Instance = new NtsGeometryServices(
-            CoordinateArraySequenceFactory.Instance,
-            PrecisionModel.Floating.Value,
-            4326, GeometryOverlay.Legacy, new CoordinateEqualityComparer());
-
-        CSharpDynamicCompiler.Load<NatashaDynamicCompiler>();
-        DefaultTypeMap.MatchNamesWithUnderscores = true;
-
-        if (!Directory.Exists("cache"))
-        {
-            Directory.CreateDirectory("cache");
-        }
-
         var app = CreateApp(args);
 
-        var loggerFactory = app.Services.GetRequiredService<ILoggerFactory>();
-        ZMap.Infrastructure.Log.SetLoggerFactory(loggerFactory);
-        FontUtility.Load();
+        ZServerHostingExtensions.InitializeLogging(
+            app.Services.GetRequiredService<ILoggerFactory>());
 
-        app.UseHealthChecks("/healthz");
+        app.UseHealthChecks("/healthz", new HealthCheckOptions { Predicate = _ => false });
+        app.UseHealthChecks("/readyz", new HealthCheckOptions
+        {
+            Predicate = registration => registration.Tags.Contains("configuration")
+        });
         // app.UseResponseCompression();
         app.UseResponseCaching();
 
@@ -163,29 +137,16 @@ public class Program
             .AddDapr();
         services.AddResponseCaching();
         services.AddRouting(x => { x.LowercaseUrls = true; });
-        services.AddZServer(builder.Configuration);
-        services.AddSingleton<ISecretResolver, EnvironmentSecretResolver>();
-        services.AddSingleton<RuntimeSnapshots>(provider =>
-            new RuntimeSnapshots(async (configurations, version, sldFiles, cancellationToken) =>
-            {
-                var modelStore = new ConfigurationModelStore(
-                    [new PostgreSourceProvider(), new ShapeFileSourceProvider(),
-                        new CogSourceProvider(), new WmtsSourceProvider()],
-                    provider.GetRequiredService<ISecretResolver>(),
-                    provider.GetRequiredService<IHttpClientFactory>());
-                var model = await modelStore.BuildAsync(configurations, cancellationToken, sldFiles);
-                try
-                {
-                    var gridSets = new GridSetStore();
-                    await gridSets.RefreshAsync(configurations);
-                    return new RuntimeSnapshotBuilder().Build(model, version, gridSets);
-                }
-                catch
-                {
-                    ResourceDisposal.DisposeSafely(model.Sources);
-                    throw;
-                }
-            }));
+        services.AddZServerRuntime(builder.Configuration);
+        services.AddScoped<LocalMapRequestExecutor>();
+        services.AddScoped<OrleansMapRequestExecutor>();
+        services.AddScoped<IMapRequestExecutor>(provider =>
+            provider.GetRequiredService<IOptions<ServerOptions>>().Value.WmsCluster
+                ? provider.GetRequiredService<OrleansMapRequestExecutor>()
+                : provider.GetRequiredService<LocalMapRequestExecutor>());
+        services.AddScoped<WmsRequestHandler>();
+        services.AddScoped<WmtsRequestHandler>();
+        services.AddScoped<TileDispatcher>();
         services.Configure<ConsoleLifetimeOptions>(options => { options.SuppressStatusMessages = true; });
         services.Configure<ServerOptions>(builder.Configuration);
         services.Configure<ClusterOptions>("Orleans", builder.Configuration);
@@ -201,7 +162,8 @@ public class Program
         });
         services.AddHttpContextAccessor();
         services.AddHttpClient();
-        services.AddHealthChecks();
+        services.AddHealthChecks().AddCheck<ConfigurationHealthCheck>("configuration",
+            tags: ["configuration"]);
         services.Configure<PermissionOptions>(builder.Configuration);
         services.TryAddSingleton<ICallerIdentityAccessor, AspNetCallerIdentityAccessor>();
         services.TryAddSingleton<IPermissionService, PermissionService>();
@@ -217,105 +179,4 @@ public class Program
 
         return builder.Build();
     }
-
-    // /// <summary>
-    // /// 配置响应顺序，按从低到高：环境 -> 配置 -> command parameters
-    // /// </summary>
-    // /// <param name="args"></param>
-    // /// <returns></returns>
-    // private static IHostBuilder CreateHostBuilder(string[] args) =>
-    //     Host.CreateDefaultBuilder(args)
-    //         .ConfigureHostConfiguration(x =>
-    //         {
-    //             x.AddEnvironmentVariables();
-    //             x.AddCommandLine(args);
-    //         })
-    //         .ConfigureAppConfiguration((_, builder) =>
-    //         {
-    //             builder.AddEnvironmentVariables();
-    //
-    //             if (File.Exists("conf/serilog.json"))
-    //             {
-    //                 builder.AddJsonFile("conf/serilog.json", optional: true, reloadOnChange: true);
-    //             }
-    //
-    //             if (File.Exists("conf/appsettings.json"))
-    //             {
-    //                 builder.AddJsonFile("conf/appsettings.json", optional: true, reloadOnChange: true);
-    //             }
-    //
-    //             var configuration = builder.Build();
-    //
-    //             // nacos 漏洞太多
-    //             // // 1. 加载 nacos 配置
-    //             // var section = configuration.GetSection("Nacos");
-    //             // if (section.GetChildren().Any())
-    //             // {
-    //             //     builder.AddNacosV2Configuration(section);
-    //             // }
-    //
-    //             // 2. 加载 remote configuration 配置
-    //             if (!string.IsNullOrEmpty(configuration["RemoteConfiguration:Endpoint"]))
-    //             {
-    //                 builder.AddAliyunJsonFile(source =>
-    //                 {
-    //                     source.Endpoint = configuration["RemoteConfiguration:Endpoint"];
-    //                     source.BucketName = configuration["RemoteConfiguration:BucketName"];
-    //                     source.AccessKeyId = configuration["RemoteConfiguration:AccessKeyId"];
-    //                     source.AccessKeySecret = configuration["RemoteConfiguration:AccessKeySecret"];
-    //                     source.Key = configuration["RemoteConfiguration:Key"];
-    //                 });
-    //             }
-    //
-    //             builder.AddCommandLine(args);
-    //
-    //             var finalConfiguration = builder.Build();
-    //             EnvironmentVariables.OrleansHostIP =
-    //                 EnvironmentVariables.GetValue(finalConfiguration, "HOST_IP", "HostIP");
-    //
-    //             var serilogSection = finalConfiguration.GetSection("Serilog");
-    //             if (serilogSection.GetChildren().Any())
-    //             {
-    //                 Log.Logger = new LoggerConfiguration().ReadFrom
-    //                     .Configuration(finalConfiguration)
-    //                     .CreateLogger();
-    //             }
-    //             else
-    //             {
-    //                 var logFile = Environment.GetEnvironmentVariable("LOG_PATH");
-    //                 if (string.IsNullOrEmpty(logFile))
-    //                 {
-    //                     logFile = Environment.GetEnvironmentVariable("LOG");
-    //                 }
-    //
-    //                 if (string.IsNullOrEmpty(logFile))
-    //                 {
-    //                     logFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
-    //                         "logs/log.txt".ToLowerInvariant());
-    //                 }
-    //
-    //                 Log.Logger = new LoggerConfiguration()
-    //                     .MinimumLevel.Information()
-    //                     .MinimumLevel.Override("Microsoft.Hosting.Lifetime", LogEventLevel.Information)
-    //                     .MinimumLevel.Override("Microsoft.EntityFrameworkCore", LogEventLevel.Information)
-    //                     .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
-    //                     .MinimumLevel.Override("System", LogEventLevel.Warning)
-    //                     .MinimumLevel.Override("Microsoft.AspNetCore.Authentication", LogEventLevel.Warning)
-    //                     .Enrich.FromLogContext()
-    //                     // Serilog.Enrichers.Thread
-    //                     .Enrich.WithThreadId()
-    //                     // Serilog.Enrichers.Environment
-    //                     .Enrich.WithMachineName()
-    //                     .WriteTo.Console()
-    //                     // .WriteTo.ClickHouse()
-    //                     .WriteTo.Async(x => x.File(logFile, rollingInterval: RollingInterval.Day))
-    //                     .CreateLogger();
-    //             }
-    //         })
-    //         .ConfigureWebHostDefaults(webBuilder =>
-    //         {
-    //             webBuilder.UseUrls("http://+:8200");
-    //             webBuilder.UseStartup<Startup>();
-    //         }).ConfigureSilo()
-    //         .UseSerilog();
 }

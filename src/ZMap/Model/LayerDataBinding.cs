@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Immutable;
 
 namespace ZMap.Model;
@@ -56,13 +55,8 @@ public sealed record LayerDataBinding
     /// </summary>
     public string SourceId { get; init; }
 
-    /// <summary>
-    /// 固定过滤表达式；可为空，与请求过滤按 AND 合并后参数化执行。
-    /// </summary>
-    public string DefinitionFilter { get; init; }
-
-    /// <summary>旧 JSON 中待 Provider 验证并参数化的固定过滤；请求不能覆盖该限制。</summary>
-    public string LegacyFixedFilter { get; init; }
+    /// <summary>图层固定过滤表达式；请求不能覆盖该限制。</summary>
+    public string FixedFilter { get; init; }
 
     /// <summary>
     /// 字段白名单；无空项、无重复，可为空集合；首版只用于输出裁剪。
@@ -78,4 +72,40 @@ public sealed record LayerDataBinding
     /// 读取选项；不得为 null。
     /// </summary>
     public QueryOptions QueryOptions { get; init; } = new();
+
+    /// <summary>
+    /// 按绑定值和数组元素比较两个数据绑定。
+    /// </summary>
+    /// <param name="other">待比较的数据绑定。</param>
+    /// <returns>所有标量、字段和缓冲规则均相等时为 true。</returns>
+    public bool Equals(LayerDataBinding other)
+    {
+        if (ReferenceEquals(this, other))
+            return true;
+        if (other is null)
+            return false;
+
+        return string.Equals(SourceId, other.SourceId, StringComparison.Ordinal) &&
+               string.Equals(FixedFilter, other.FixedFilter, StringComparison.Ordinal) &&
+               Fields.AsSpan().SequenceEqual(other.Fields.AsSpan()) &&
+               Buffers.AsSpan().SequenceEqual(other.Buffers.AsSpan()) &&
+               EqualityComparer<QueryOptions>.Default.Equals(QueryOptions, other.QueryOptions);
+    }
+
+    /// <summary>
+    /// 根据绑定值和数组元素计算哈希值，与 <see cref="Equals(LayerDataBinding)"/> 保持一致。
+    /// </summary>
+    /// <returns>绑定值哈希。</returns>
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(SourceId, StringComparer.Ordinal);
+        hash.Add(FixedFilter, StringComparer.Ordinal);
+        foreach (var field in Fields)
+            hash.Add(field, StringComparer.Ordinal);
+        foreach (var buffer in Buffers)
+            hash.Add(buffer);
+        hash.Add(QueryOptions);
+        return hash.ToHashCode();
+    }
 }

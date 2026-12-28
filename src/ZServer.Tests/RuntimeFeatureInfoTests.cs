@@ -8,6 +8,9 @@ using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap;
+using ZMap.Configuration;
+using ZMap.Engine.Rendering;
+using ZMap.Engine.Runtime;
 using ZMap.Model;
 using ZMap.Infrastructure;
 using ZMap.Rendering;
@@ -16,8 +19,6 @@ using ZMap.Runtime;
 using ZMap.Source;
 using ZMap.Source.Postgre;
 using ZMap.Style;
-using ZServer.Model;
-using ZServer.Rendering;
 using ZServer.Runtime;
 
 namespace ZServer.Tests;
@@ -32,6 +33,7 @@ public class RuntimeFeatureInfoTests
     public async Task QueriesRuntimeVectorAndProjectsFields(bool nullAttributes, bool throwOnDispose)
     {
         var provider = new FeatureProvider { NullAttributes = nullAttributes, ThrowOnDispose = throwOnDispose };
+        var tileProvider = new TileProvider();
         var source = new DatabaseSourceDefinition
         {
             Id = "roads",
@@ -41,24 +43,27 @@ public class RuntimeFeatureInfoTests
         };
         var catalog = new SourceCatalog(
             ImmutableDictionary<string, ConnectionProfileDefinition>.Empty,
-            ImmutableDictionary<string, SourceDefinition>.Empty.Add("roads", source),
+            ImmutableDictionary<string, SourceDefinition>.Empty.Add("roads", source).Add("imagery",
+                new FileSourceDefinition { Id = "imagery", Name = "imagery", Uri = "image.tif", Format = "cog" }),
             ImmutableDictionary<string, SourceInfo>.Empty.Add("roads", new SourceInfo
             {
                 Srid = 4326,
                 Format = "postgis",
                 Extent = new ModelExtent(0, 0, 10, 10),
                 Fields = [new SourceField { Name = "name", Type = "text" }]
-            }),
+            }).Add("imagery", new SourceInfo { Srid = 4326, Format = "cog", Extent = new ModelExtent(0, 0, 10, 10) }),
             ImmutableDictionary<string, ResolvedConnectionProfile>.Empty,
             ImmutableDictionary<string, RemoteEndpointProfileDefinition>.Empty,
-            ImmutableDictionary<string, ISourceProvider>.Empty.Add("roads", provider),
-            [provider], null, [], null);
+            ImmutableDictionary<string, ISourceProvider>.Empty.Add("roads", provider).Add("imagery", tileProvider),
+            [provider, tileProvider], null, [], null);
         var model = new ConfigurationModel(
             ImmutableDictionary<string, ResourceGroupDefinition>.Empty.Add("default",
                 new ResourceGroupDefinition { Id = "default", Name = "default" }),
             catalog,
             ImmutableDictionary<string, StyleSheet>.Empty.Add("roads-style",
-                new StyleSheet([new StyleRule { Id = "rule", Name = "rule" }], "roads-style")),
+                new StyleSheet([new StyleRule { Id = "rule", Name = "rule" }], "roads-style"))
+                .Add("imagery-style", new StyleSheet(
+                    [new StyleRule { Symbolizers = [new RasterSymbolizer()] }], "imagery-style")),
             ImmutableDictionary<string, LayerDefinition>.Empty.Add("roads", new LayerDefinition
             {
                 Id = "roads",
@@ -67,16 +72,28 @@ public class RuntimeFeatureInfoTests
                 DataBinding = new LayerDataBinding
                 {
                     SourceId = "roads",
-                    DefinitionFilter = """{"Field":"kind","Operator":"Equal","Value":1}""",
-                    LegacyFixedFilter = "status = 7",
+                    FixedFilter = "status = 7",
                     Fields = ["name"]
                 },
                 AvailableStyles = ["roads-style"],
                 DefaultStyleSheetId = "roads-style",
                 Enabled = true
+            }).Add("imagery", new LayerDefinition
+            {
+                Id = "imagery", Name = "imagery", ResourceGroupId = "default",
+                DataBinding = new LayerDataBinding { SourceId = "imagery" },
+                AvailableStyles = ["imagery-style"], DefaultStyleSheetId = "imagery-style", Enabled = true
             }),
-            ImmutableDictionary<string, LayerGroupDefinition>.Empty);
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+            ImmutableDictionary<string, LayerGroupDefinition>.Empty.Add("transport", new LayerGroupDefinition
+            {
+                Id = "transport", Name = "transport", ResourceGroupId = "default",
+                LayerIds = ["roads"], Enabled = true
+            }).Add("mixed", new LayerGroupDefinition
+            {
+                Id = "mixed", Name = "mixed", ResourceGroupId = "default",
+                LayerIds = ["roads", "imagery"], Enabled = true
+            }));
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(model, version)));
         await snapshots.PublishAsync([]);
         var service = new RuntimeWmsFeatureInfoService(snapshots, new AllowAllPermissionService());
@@ -100,12 +117,12 @@ public class RuntimeFeatureInfoTests
         if (nullAttributes) Assert.False(feature.Attributes.Exists("name"));
         else Assert.Equal("Main road", feature.Attributes["name"]);
         Assert.False(feature.Attributes.Exists("secret"));
+        Assert.Equal("roads", feature.Attributes["___layer"]);
         var filter = JObject.Parse(provider.LastRequest.Filter);
-        Assert.Equal("And", filter.Value<string>("Logic"));
-        Assert.Equal(1, filter["Filters"][0]["Value"].Value<int>());
-        Assert.Equal(2, filter["Filters"][1]["Value"].Value<int>());
+        Assert.Equal("kind", filter.Value<string>("Field"));
+        Assert.Equal(2, filter["Value"].Value<int>());
         Assert.Equal(1, provider.LastRequest.MaxFeatures);
-        Assert.Equal("status = 7", provider.LastRequest.LegacyFixedFilter);
+        Assert.Equal("status = 7", provider.LastRequest.FixedFilter);
         var featureFilter = provider.LastRequest.Filter;
 
         var mapService = new RuntimeWmsRenderService(snapshots,
@@ -115,19 +132,86 @@ public class RuntimeFeatureInfoTests
             new Dictionary<string, object>());
         Assert.Null(map.Code);
         Assert.True(JToken.DeepEquals(JToken.Parse(featureFilter), JToken.Parse(provider.LastRequest.Filter)));
-        Assert.Equal("status = 7", provider.LastRequest.LegacyFixedFilter);
+        Assert.Equal("status = 7", provider.LastRequest.FixedFilter);
+
+        var groupQuery = await service.GetFeatureInfoAsync("default:transport", "EPSG:4326",
+            "0,0,10,10", 100, 100, "application/json", 1, 50, 50, null, null);
+        Assert.Equal("LayerNotQueryable", groupQuery.Code);
+        var mixedQuery = await service.GetFeatureInfoAsync("default:mixed", "EPSG:4326",
+            "0,0,10,10", 100, 100, "application/json", 1, 50, 50, null, null);
+        Assert.Equal("LayerNotQueryable", mixedQuery.Code);
+        using var groupMap = await mapService.GetMapAsync("default:transport", "", "EPSG:4326",
+            "0,0,10,10", 100, 100, "image/png", true, null, null, null,
+            new Dictionary<string, object>());
+        Assert.Null(groupMap.Code);
     }
 
-    /// <summary>PostGIS 将固定和请求过滤作为两个参数化条件处理。</summary>
+    /// <summary>GetFeatureInfo 将请求坐标系下的点击范围转换到数据源坐标系。</summary>
+    [Fact]
+    public async Task FeatureInfoTransformsQueryEnvelopeToSourceSrid()
+    {
+        var provider = new FeatureProvider { Coordinate = new Coordinate(556597.454, 557305.257) };
+        var source = new DatabaseSourceDefinition
+        {
+            Id = "roads",
+            Name = "roads",
+            ConnectionProfileId = "legacy",
+            TableOrView = "roads"
+        };
+        var catalog = new SourceCatalog(
+            ImmutableDictionary<string, ConnectionProfileDefinition>.Empty,
+            ImmutableDictionary<string, SourceDefinition>.Empty.Add("roads", source),
+            ImmutableDictionary<string, SourceInfo>.Empty.Add("roads", new SourceInfo
+            {
+                Srid = 3857,
+                Format = "postgis",
+                Extent = new ModelExtent(0, 0, 1113194.91, 1118889.98)
+            }),
+            ImmutableDictionary<string, ResolvedConnectionProfile>.Empty,
+            ImmutableDictionary<string, RemoteEndpointProfileDefinition>.Empty,
+            ImmutableDictionary<string, ISourceProvider>.Empty.Add("roads", provider),
+            [provider], null, [], null);
+        var sheet = new StyleSheet([new StyleRule { Id = "rule", Name = "rule" }], "roads-style");
+        var model = new ConfigurationModel(
+            ImmutableDictionary<string, ResourceGroupDefinition>.Empty,
+            catalog,
+            ImmutableDictionary<string, StyleSheet>.Empty.Add("roads-style", sheet),
+            ImmutableDictionary<string, LayerDefinition>.Empty.Add("roads", new LayerDefinition
+            {
+                Id = "roads",
+                Name = "roads",
+                DataBinding = new LayerDataBinding { SourceId = "roads" },
+                AvailableStyles = ["roads-style"],
+                DefaultStyleSheetId = "roads-style",
+                Enabled = true
+            }),
+            ImmutableDictionary<string, LayerGroupDefinition>.Empty);
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
+            Task.FromResult(new RuntimeSnapshotBuilder().Build(model, version)));
+        await snapshots.PublishAsync([]);
+        var service = new RuntimeWmsFeatureInfoService(snapshots, new AllowAllPermissionService());
+
+        var result = await service.GetFeatureInfoAsync("roads", "EPSG:4326", "4,4,6,6",
+            100, 100, "application/json", 1, 50, 50, null, null);
+
+        Assert.Null(result.Code);
+        var feature = Assert.Single(result.Features);
+        Assert.Equal("roads", feature.Attributes["___layer"]);
+        var expected = new Envelope(4.8, 5.2, 4.8, 5.2).Transform(4326, 3857);
+        Assert.Equal(expected.MinX, provider.LastRequest.Extent.MinX, 6);
+        Assert.Equal(expected.MaxX, provider.LastRequest.Extent.MaxX, 6);
+        Assert.Equal(expected.MinY, provider.LastRequest.Extent.MinY, 6);
+        Assert.Equal(expected.MaxY, provider.LastRequest.Extent.MaxY, 6);
+    }
+
+    /// <summary>PostGIS 分别参数化请求过滤和固定过滤。</summary>
     [Fact]
     public void CombinedFiltersCompileWithSeparateParameters()
     {
-        const string fixedFilter = """{"Field":"kind","Operator":"Equal","Value":41}""";
         const string requestFilter = """{"Field":"kind","Operator":"Equal","Value":42}""";
-        var combined = RuntimeFilters.Merge(fixedFilter, requestFilter);
         using var provider = new PostgreSourceProvider();
-        provider.ValidateRequestFilter(combined);
-        provider.ValidateLegacyFixedFilter("status = 7", new SourceInfo
+        provider.ValidateRequestFilter(requestFilter);
+        provider.ValidateFixedFilter("status = 7", new SourceInfo
         {
             Fields = [new SourceField { Name = "status", Type = "integer", Readable = true }]
         });
@@ -136,12 +220,12 @@ public class RuntimeFeatureInfoTests
             Table = "roads", Geometry = "geom", Where = "status = 7"
         };
         var parameters = new Dictionary<string, object>();
-        var query = source.GetRequestSql(combined, parameters);
-        Assert.Equal(3, parameters.Count);
+        var query = source.GetRequestSql(requestFilter, parameters);
+        Assert.Equal(2, parameters.Count);
         Assert.DoesNotContain("41", query, StringComparison.Ordinal);
         Assert.DoesNotContain("42", query, StringComparison.Ordinal);
         Assert.Throws<ArgumentException>(() => provider.ValidateRequestFilter("{}"));
-        Assert.Throws<DatasetValidationException>(() => provider.ValidateLegacyFixedFilter("status = 7",
+        Assert.Throws<DatasetValidationException>(() => provider.ValidateFixedFilter("status = 7",
             new SourceInfo { Fields = [new SourceField { Name = "status", Type = "integer", Readable = false }] }));
     }
 
@@ -170,7 +254,15 @@ public class RuntimeFeatureInfoTests
             [provider], null, [], null);
         var sheet = new StyleSheet([new StyleRule
         {
-            Id = "rule", Name = "rule", Symbolizers = [new MarkerSymbolizer()]
+            Id = "rule", Name = "rule",
+            Symbolizers =
+            [
+                new MarkerSymbolizer
+                {
+                    Size = new CompiledStyleValue<int?>(context =>
+                        context.Scale is { } scale ? (int)Math.Round(scale) : null)
+                }
+            ]
         }], "roads-style");
         var model = new ConfigurationModel(
             ImmutableDictionary<string, ResourceGroupDefinition>.Empty.Add("default",
@@ -184,7 +276,7 @@ public class RuntimeFeatureInfoTests
                 AvailableStyles = ["roads-style"], DefaultStyleSheetId = "roads-style", Enabled = true
             }),
             ImmutableDictionary<string, LayerGroupDefinition>.Empty);
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(model, version)));
         await snapshots.PublishAsync([]);
         var backend = new ScaleCaptureBackend();
@@ -203,7 +295,7 @@ public class RuntimeFeatureInfoTests
         var expected = requestedScale == "12345" ? 12345 :
             GeographicUtility.CalculateLocalScale(new Envelope(0, 10, 0, 10), 4326, 100, 100,
                 Utility.GetDpi(formatOptions));
-        Assert.Equal(expected, Assert.Single(backend.Scales), 8);
+        Assert.Equal(Math.Round(expected), Assert.Single(backend.Scales));
         using var alias = await service.GetMapAsync("roads", "", srs, "0,0,10,10", 100, 100,
             "image/png8", false, null, formatOptions, null, arguments);
         Assert.Null(alias.Code);
@@ -224,14 +316,27 @@ public class RuntimeFeatureInfoTests
 
         private sealed class Target(List<double> scales, List<Coordinate> coordinates) : IRenderTarget
         {
-            public void Draw(Geometry geometry, Symbolizer symbolizer, ExpressionContext context,
+            public void Draw(Geometry geometry, EvaluatedSymbolizer symbolizer,
                 CancellationToken cancellationToken)
             {
-                scales.Add(context.Scale!.Value);
+                if (symbolizer is EvaluatedMarkerSymbolizer marker)
+                {
+                    scales.Add(marker.Size);
+                }
+
                 coordinates.Add(geometry.Coordinate.Copy());
             }
-            public void DrawRaster(Envelope extent, Envelope geometry, ImageData image, RasterSymbolizer symbolizer,
-                ExpressionContext context, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+            public void DrawRaster(Envelope extent, Envelope geometry, ImageData image,
+                EvaluatedRasterSymbolizer symbolizer, CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
+
+            public void DrawProjectedRaster(Envelope sourceExtent,
+                ProjNet.CoordinateSystems.CoordinateSystem sourceCrs,
+                ProjNet.CoordinateSystems.CoordinateSystem targetCrs, ImageData image,
+                EvaluatedRasterSymbolizer symbolizer, CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
+
             public Stream Encode(string format, bool bordered, CancellationToken cancellationToken) => new MemoryStream([1]);
             public void Dispose() { }
         }
@@ -278,11 +383,10 @@ public class RuntimeFeatureInfoTests
             Extent = outputSrid == 3857
                 ? new Envelope(445277.963, 667916.945, 445640.11, 669141.057)
                 : new Envelope(4, 6, 4, 6),
-            Width = 100, Height = 100, Transparent = true
+            Width = 100, Height = 100
         };
         var request = new RenderRequest([new RuntimeLayerSelection(layer, sheet, null, 0)], 1, viewport, outputSrid,
-            new Zoom(1, ZoomUnits.Scale), "image/png", true, null, 1,
-            ImmutableDictionary<string, object>.Empty, CancellationToken.None);
+            new Zoom(1, ZoomUnits.Scale), "image/png", true, null, CancellationToken.None);
         var backend = new ScaleCaptureBackend();
         await using var result = await new RenderService(backend).RenderAsync(request);
 
@@ -304,12 +408,29 @@ public class RuntimeFeatureInfoTests
         Assert.Equal("name asc", provider.LastRequest.OrderBy);
     }
 
+    private sealed class TileProvider : ISourceProvider
+    {
+        public string ProviderId => "cog";
+        public SourceDataKind DataKind => SourceDataKind.Tile;
+        public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info,
+            SourceOpenContext context, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     private sealed class FeatureProvider : ISourceProvider
     {
         public string ProviderId => "postgis";
         public SourceDataKind DataKind => SourceDataKind.Vector;
         public bool SupportsRequestFilter => true;
-        public void ValidateRequestFilter(string filter) => JObject.Parse(filter);
+        public void ValidateRequestFilter(string filter)
+        {
+            try { JObject.Parse(filter); }
+            catch (Newtonsoft.Json.JsonException exception)
+            {
+                throw new ArgumentException("Invalid filter.", exception);
+            }
+        }
         public VectorReadRequest LastRequest { get; private set; }
         public Coordinate Coordinate { get; init; } = new(5, 5);
         public bool NullAttributes { get; init; }
@@ -318,7 +439,7 @@ public class RuntimeFeatureInfoTests
         public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
             CancellationToken cancellationToken)
         {
-            throw new System.NotSupportedException();
+            throw new NotSupportedException();
         }
 
         public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info,

@@ -1,6 +1,6 @@
 # ZServer 使用文档
 
-> 本文中的架构说明为旧版设计；V2 现行架构和迁移要求见 [V2 升级与运维指南](V2升级与运维指南.md)。
+> 本文中的架构说明为旧版设计；请参阅 [ZServer V2 完整使用文档](../v2/ZServer完整使用文档.md) 和 [V2 升级与运维指南](../v2/v2升级与运维指南.md)。
 
 ## 文档信息
 
@@ -38,7 +38,7 @@
 
 | 层级 | 技术选型 |
 |------|----------|
-| 运行时 | .NET 9.0 / .NET 10.0 |
+| 运行时 | .NET 11.0 |
 | 分布式框架 | Orleans (Actor 模型) |
 | Web 框架 | ASP.NET Core |
 | 地图渲染 | SkiaSharp |
@@ -486,7 +486,7 @@ GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORI
       "file": "/data/raster.tif"
     },
     "remote_wmts": {
-      "provider": "ZMap.Source.RemoteWmtsSource, ZMap",
+      "provider": "ZMap.Source.Wmts.RemoteWmtsSource, ZMap.Source.Wmts",
       "url": "https://t3.tianditu.gov.cn/img_c/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=c&FORMAT=tiles&TILECOL={2}&TILEROW={1}&TILEMATRIX={0}&tk="
     }
   },
@@ -527,7 +527,7 @@ GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORI
 
 | 配置项 | 类型 | 必填 | 说明 |
 |--------|------|------|------|
-| `provider` | string | 是 | 数据源类型：`ZMap.Source.Postgre.PostgreSource`、`ZMap.Source.ShapeFile.ShapeFileSource`、`ZMap.Source.CloudOptimizedGeoTIFF.COGGeoTiffSource`、`ZMap.Source.RemoteWmtsSource` |
+| `provider` | string | 是 | 数据源类型：`ZMap.Source.Postgre.PostgreSource`、`ZMap.Source.ShapeFile.ShapeFileSource`、`ZMap.Source.CloudOptimizedGeoTIFF.COGGeoTiffSource`、`ZMap.Source.Wmts.RemoteWmtsSource` |
 | `connectionString` | string | PostgreSQL 必填 | PostgreSQL 连接字符串 |
 | `file` | string | ShapeFile/COG 必填 | 文件路径 |
 | `url` | string | 远程 WMTS 必填 | WMTS 瓦片地址模板 |

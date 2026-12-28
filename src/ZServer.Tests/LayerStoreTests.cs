@@ -23,7 +23,7 @@ public class LayerStoreTests
         Assert.Equal("resourceGroup1:berlin_db", layer.RequestName);
         Assert.Equal(new ModelExtent(112.8, 21.4, 120.1, 23.2), layer.Envelope);
         Assert.Equal(32, Assert.Single(layer.DataBinding.Buffers).Size);
-        Assert.True(string.IsNullOrEmpty(layer.DataBinding.LegacyFixedFilter));
+        Assert.True(string.IsNullOrEmpty(layer.DataBinding.FixedFilter));
         Assert.Equal("berlin_db", layer.DataBinding.SourceId);
         AssertStyles(layer);
     }
@@ -38,7 +38,7 @@ public class LayerStoreTests
         {
             var layer = snapshot.Layers["berlin_db"];
             Assert.Equal("berlin_db", layer.DataBinding.SourceId);
-            Assert.True(string.IsNullOrEmpty(layer.DataBinding.LegacyFixedFilter));
+        Assert.True(string.IsNullOrEmpty(layer.DataBinding.FixedFilter));
             return ValueTask.CompletedTask;
         });
     }
@@ -77,9 +77,9 @@ public class LayerStoreTests
         var sheet = Assert.Single(layer.AvailableStyles);
         var rule = Assert.Single(sheet.Rules);
         Assert.Equal("style1", rule.Name);
-        Assert.Equal(500, rule.MinZoom);
-        Assert.Equal(128000, rule.MaxZoom);
-        Assert.Equal(ZoomUnits.Scale, rule.ZoomUnit);
+        Assert.Equal(500, rule.VisibleLimit.Value.MinValue);
+        Assert.Equal(128000, rule.VisibleLimit.Value.MaxValue);
+        Assert.Equal(VisibleLimitUnits.Scale, rule.VisibleLimit.Value.Units);
         Assert.Equal(3, rule.Symbolizers.Length);
         var fill = Assert.IsAssignableFrom<FillSymbolizer>(rule.Symbolizers[0]);
         var line = Assert.IsAssignableFrom<LineSymbolizer>(rule.Symbolizers[1]);

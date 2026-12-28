@@ -271,8 +271,9 @@ The test project uses xUnit's `IClassFixture` pattern for shared test fixtures:
 ### 4.1 Running Tests
 
 ```bash
-# Run all tests
+# Run all unit and host integration tests
 dotnet test src/ZServer.Tests/ZServer.Tests.csproj
+dotnet test src/ZServer.Host.Tests/ZServer.Host.Tests.csproj
 
 # Run tests with verbose output
 dotnet test src/ZServer.Tests/ZServer.Tests.csproj -v n

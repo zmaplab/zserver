@@ -22,8 +22,8 @@ public class FillStyleTests : BaseTests
             var style = new FillSymbolizer
             {
                 Antialias = true,
-                Opacity = CSharpExpressionV2.Create<float?>("1"),
-                Color = CSharpExpressionV2.Create<string>("#3ed53e")
+                Opacity = CSharpExpression.Create<float?>("1"),
+                Color = CSharpExpression.Create<string>("#3ed53e")
             };
 
             using var bitmap = new SKBitmap(256, 256);
@@ -54,8 +54,8 @@ public class FillStyleTests : BaseTests
         var style = new FillSymbolizer
         {
             Antialias = true,
-            Opacity = CSharpExpressionV2.Create<float?>("1"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e")
+            Opacity = CSharpExpression.Create<float?>("1"),
+            Color = CSharpExpression.Create<string>("#3ed53e")
         };
 
         var width = 256;
@@ -81,8 +81,8 @@ public class FillStyleTests : BaseTests
         var style = new FillSymbolizer
         {
             Antialias = true,
-            Opacity = CSharpExpressionV2.Create<float?>("0.5f"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e")
+            Opacity = CSharpExpression.Create<float?>("0.5f"),
+            Color = CSharpExpression.Create<string>("#3ed53e")
         };
 
         using var bitmap = new SKBitmap(256, 256);
@@ -113,9 +113,9 @@ public class FillStyleTests : BaseTests
         var style = new ResourceFillSymbolizer
         {
             Antialias = true,
-            Opacity = CSharpExpressionV2.Create<float?>("0.5f"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e"),
-            Uri = CSharpExpressionV2.Create<string>("file://images/colorblocks1.png")
+            Opacity = CSharpExpression.Create<float?>("0.5f"),
+            Color = CSharpExpression.Create<string>("#3ed53e"),
+            Uri = CSharpExpression.Create<string>("file://images/colorblocks1.png")
         };
 
         var width = 256;

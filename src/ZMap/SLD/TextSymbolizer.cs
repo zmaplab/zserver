@@ -47,30 +47,12 @@ public class TextSymbolizer : Symbolizer
 
     public override object Accept(IStyleVisitor visitor, object extraData)
     {
-        var textStyle = new ZMap.Style.TextSymbolizer
-        {
-            MinZoom = 0,
-            MaxZoom = Defaults.MaxZoomValue,
-            Filter = CSharpExpressionV2.Create<bool?>(null),
-            Label = CSharpExpressionV2.Create<string>($"{{{{ feature[\"{Label.PropertyName}\"] }}}}"),
-            Offset = CSharpExpressionV2.Create<float[]>("{{ default }}"),
-            Color = CSharpExpressionV2.Create<string>("#000000"),
-            Opacity = CSharpExpressionV2.Create<float?>("1"),
-            BackgroundColor = CSharpExpressionV2.Create<string>(null),
-            BackgroundOpacity = CSharpExpressionV2.Create<float?>("1"),
-            Radius = CSharpExpressionV2.Create<float?>("0"),
-            RadiusColor = CSharpExpressionV2.Create<string>(null),
-            RadiusOpacity = CSharpExpressionV2.Create<float?>("0"),
-            Weight = CSharpExpressionV2.Create<string>(null),
-            Align = CSharpExpressionV2.Create<string>(null),
-            Rotate = CSharpExpressionV2.Create<float?>("0"),
-            Transform = CSharpExpressionV2.Create<TextTransform>("Lowercase"),
-            OutlineSize = CSharpExpressionV2.Create<int?>("0")
-        };
+        if (Fill?.Parameters?.Any(parameter => parameter == null ||
+                (parameter.Name != "fill" && parameter.Name != "fill-opacity")) == true)
+            throw new NotSupportedException("Unsupported SLD text fill parameter.");
 
         var size = Font.GetOrDefault("font-size");
-        textStyle.Size =
-            size.BuildExpressionV2<int?>(visitor, extraData);
+        var sizeExpression = size.BuildExpressionV2<int?>(visitor, extraData);
 
         var families = Font.Where(x => x.Name == "font-family").ToList();
         var fontList = new StringBuilder();
@@ -92,8 +74,31 @@ public class TextSymbolizer : Symbolizer
         }
 
         fontList.Append('}');
-        textStyle.Font = CSharpExpressionV2.Create<List<string>>(fontList.ToString());
-        Fill?.Accept(visitor, extraData);
+        var color = Fill?.Color?.BuildExpressionV2<string>(visitor, extraData) ??
+            CSharpExpression.Create<string>("#000000");
+        var opacity = Fill?.Opacity?.BuildExpressionV2<float?>(visitor, extraData) ??
+            CSharpExpression.Create<float?>("1");
+        var textStyle = new ZMap.Style.TextSymbolizer
+        {
+            Filter = CSharpExpression.Create<bool?>(null),
+            Label = CSharpExpression.Create<string>($"{{{{ feature[\"{Label.PropertyName}\"] }}}}"),
+            Offset = CSharpExpression.Create<float[]>("{{ default }}"),
+            Color = color,
+            Opacity = opacity,
+            BackgroundColor = CSharpExpression.Create<string>(null),
+            BackgroundOpacity = CSharpExpression.Create<float?>("1"),
+            Radius = CSharpExpression.Create<float?>("0"),
+            RadiusColor = CSharpExpression.Create<string>(null),
+            RadiusOpacity = CSharpExpression.Create<float?>("0"),
+            Weight = CSharpExpression.Create<string>(null),
+            Align = CSharpExpression.Create<string>(null),
+            Rotate = CSharpExpression.Create<float?>("0"),
+            Transform = CSharpExpression.Create<TextTransform>("None"),
+            OutlineSize = CSharpExpression.Create<int?>("0"),
+            Size = sizeExpression,
+            Font = CSharpExpression.Create<List<string>>(fontList.ToString())
+        };
+        visitor.Push(textStyle);
         return null;
     }
 }

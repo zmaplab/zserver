@@ -11,11 +11,11 @@ public class PropertyIsNotEqualTo : BinaryComparisonOpType
         var left = Items[0];
         var right = Items[1];
         visitor.VisitObject(left, extraData);
-        var leftExpression = (CSharpExpressionV2)visitor.Pop();
+        var leftExpression = (CSharpExpression)visitor.Pop();
         visitor.VisitObject(right, extraData);
-        var rightExpression = (CSharpExpressionV2)visitor.Pop();
+        var rightExpression = (CSharpExpression)visitor.Pop();
 
-        visitor.Push(CSharpExpressionV2.Create<bool>(
+        visitor.Push(CSharpExpression.Create<bool>(
             $"{(MatchCase ? string.Empty : "!")}({leftExpression.FuncName}(feature) != {rightExpression.FuncName}(feature))"));
 
         return null;

@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.IO;
 using ZMap.Model;
-using ZMap.Source;
 
 namespace ZMap.Source.ShapeFile;
 
@@ -20,10 +19,10 @@ namespace ZMap.Source.ShapeFile;
 /// 文件快照由引擎创建并在克隆间共享；Provider 只保存已加载原型，
 /// 每次请求克隆原型，避免并发请求共享文件游标。
 /// </remarks>
-public sealed class ShapeFileSourceProvider : ISourceProvider, IDisposable
+public sealed class ShapeFileSourceProvider : ISourceProvider, IFileSourceDependencies, IDisposable
 {
     private readonly Dictionary<string, ShapeFileSource> _prototypes = new(StringComparer.Ordinal);
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private int _disposed;
 
     /// <summary>
@@ -35,6 +34,28 @@ public sealed class ShapeFileSourceProvider : ISourceProvider, IDisposable
     /// 数据读取形态。
     /// </summary>
     public SourceDataKind DataKind => SourceDataKind.Vector;
+
+    /// <summary>配置存储类型。</summary>
+    public SourceStorageKind StorageKind => SourceStorageKind.File;
+
+    /// <summary>返回 ShapeFile 的 DBF/SHX/PRJ 关联文件。</summary>
+    /// <param name="source">文件数据源定义；不得为 null。</param>
+    /// <returns>关联文件路径。</returns>
+    public IEnumerable<string> GetDependentFiles(FileSourceDefinition source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (string.IsNullOrWhiteSpace(source.Uri))
+        {
+            return [];
+        }
+
+        return
+        [
+            Path.ChangeExtension(source.Uri, ".dbf"),
+            Path.ChangeExtension(source.Uri, ".shx"),
+            Path.ChangeExtension(source.Uri, ".prj")
+        ];
+    }
 
     /// <summary>
     /// 发现 ShapeFile 的 SRID、文件头范围、几何类型与 DBF 字段。
@@ -50,7 +71,8 @@ public sealed class ShapeFileSourceProvider : ISourceProvider, IDisposable
     {
         var file = ResolveFile(definition, context);
         cancellationToken.ThrowIfCancellationRequested();
-        var source = new ShapeFileSource(file) { FilePolicy = context?.FilePolicy };
+        var configuredSrid = (definition as FileSourceDefinition)?.SourceSrid;
+        var source = new ShapeFileSource(file, configuredSrid) { FilePolicy = context?.FilePolicy };
         try
         {
             ValidateCompanionFiles(source.FilePolicy, source.File);
@@ -105,6 +127,8 @@ public sealed class ShapeFileSourceProvider : ISourceProvider, IDisposable
             clone = prototype.Clone();
         }
 
+        // 配置中的 sourceSRID 优先于文件元数据，确保 Reader 与发布给渲染器的 SourceInfo 一致。
+        clone.Srid = info.Srid ?? clone.Srid;
         return Task.FromResult<ISourceReader>(new ShapeFileVectorReader(clone, info));
     }
 

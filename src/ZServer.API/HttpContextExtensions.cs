@@ -32,6 +32,8 @@ public static class HttpContextExtensions
         }
         else
         {
+            if (result.Exception.Code == "ServiceUnavailable")
+                httpContext.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             var exceptionReport = new ServerExceptionReport
             {
                 Exceptions = new List<ServerException>

@@ -1,99 +1,54 @@
 using System;
-using System.IO;
 using SkiaSharp;
-using ZMap.Extensions;
 using ZMap.Infrastructure;
-using ZMap.Renderer.SkiaSharp.Extensions;
-using ZMap.Renderer.SkiaSharp.Utilities;
+using ZMap.Renderer.SkiaSharp.Internal;
+using ZMap.Source;
 using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
-public class ResourceFillRenderer(ResourceFillSymbolizer style) : FillRenderer(style)
+public class ResourceFillRenderer : FillRenderer, IDisposable
 {
-    private static readonly ResourceCache<string, SKImage> Images = new(128, TimeSpan.FromMinutes(30));
-    private static readonly SKPathEffect Times1 = SKPathEffect.Create2DLine(1,
-        SKMatrix.CreateSkew(10, 10).Concat(SKMatrix.CreateRotationDegrees(45)));
+    private readonly SkiaResourceLoader _resources;
+    private readonly bool _ownsResources;
 
-    private static readonly SKPathEffect Times2 = SKPathEffect.Create2DLine(1,
-        SKMatrix.CreateSkew(10, 10).Concat(SKMatrix.CreateRotationDegrees(135)));
+    public ResourceFillRenderer(ResourceFillSymbolizer style, SourceFilePolicy resourcePolicy = null,
+        long snapshotVersion = 0, ResourceCache<string, SKImage> images = null) : base(style)
+    {
+        _resources = new SkiaResourceLoader(resourcePolicy, snapshotVersion, images);
+        _ownsResources = true;
+    }
 
-    private static readonly SKPathEffect Times = SKPathEffect.CreateSum(Times1, Times2);
+    internal ResourceFillRenderer(ResourceFillSymbolizer style, SkiaResourceLoader resources) : base(style)
+    {
+        _resources = resources ?? throw new ArgumentNullException(nameof(resources));
+        _ownsResources = false;
+    }
 
     protected override SKPaint CreatePaint(ExpressionContext context)
     {
         var style = (ResourceFillSymbolizer)Style;
         if (style is SpriteFillSymbolizer)
-            throw new UnsupportedRenderingEffectException("Sprite fill rendering is not supported.");
-
-        var uri = style.Uri?.Evaluate(context);
-        if (string.IsNullOrEmpty(uri) || !Uri.TryCreate(uri, UriKind.Absolute, out var u))
         {
-            throw new InvalidOperationException($"Invalid resource fill URI '{uri}'.");
+            throw new UnsupportedRenderingEffectException("Sprite fill rendering is not supported.");
         }
 
-        SKPaint paint;
+        var uri = style.Uri?.Evaluate(context);
+        if (string.IsNullOrEmpty(uri) || !Uri.TryCreate(uri, UriKind.Absolute, out var parsed))
+        {
+            throw new InvalidOperationException("Invalid resource fill URI.");
+        }
 
         var opacity = style.Opacity?.Evaluate(context, 1) ?? 1;
         var color = style.Color?.Evaluate(context, "#000000") ?? "#000000";
-        var antialias = Style.Antialias;
-        switch (u.Scheme)
-        {
-            case "file":
-            {
-                var path = u.GetPath();
-                if (!File.Exists(path))
-                    throw new FileNotFoundException("Resource fill image not found.", path);
-                paint = GetDefaultPaint(color, opacity, antialias);
-                try
-                {
-                    using var imageLease = Images.Acquire(path, static imagePath =>
-                    {
-                        using var bitmap = SKBitmap.Decode(imagePath);
-                        return bitmap == null
-                            ? throw new InvalidOperationException($"无法解码填充图片 {imagePath}")
-                            : SKImage.FromBitmap(bitmap);
-                    });
-                    using var shader = SKShader.CreateImage(
-                        imageLease.Resource,
-                        SKShaderTileMode.Repeat,
-                        SKShaderTileMode.Repeat);
-                    paint.Shader = shader;
-                }
-                catch
-                {
-                    paint.Dispose();
-                    throw;
-                }
-
-                break;
-            }
-            case "shape":
-            {
-                if (u.DnsSafeHost != "times")
-                    throw new NotSupportedException($"Unsupported resource shape '{u.DnsSafeHost}'.");
-                paint = GetDefaultPaint(color, opacity, antialias);
-                paint.PathEffect = Times;
-
-                break;
-            }
-            default:
-            {
-                throw new NotSupportedException($"Unsupported resource URI scheme '{u.Scheme}'.");
-            }
-        }
-
-        return paint;
+        return _resources.CreateResourceFillPaint(parsed.AbsoluteUri, color, opacity, Style.Antialias);
     }
 
-    private SKPaint GetDefaultPaint(string color, float opacity, bool antialias)
+    public void Dispose()
     {
-        var paint = new SKPaint
+        if (_ownsResources)
         {
-            Style = SKPaintStyle.Fill,
-            IsAntialias = antialias,
-            Color = ColorUtility.GetColor(color, opacity)
-        };
-        return paint;
+            _resources.Dispose();
+        }
     }
 }

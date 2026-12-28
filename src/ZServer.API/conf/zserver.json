@@ -1,32 +1,37 @@
 {
+  "sourceSecurity": {
+    "allowedFileRoots": [
+      "/Users/lewis/Downloads",
+      "/Users/lewis/github/zserver/src/ZServer.API"
+    ],
+    "allowedRemoteEndpoints": [
+      "https://gibs.earthdata.nasa.gov"
+    ]
+  },
   "sources": {
     "zserver": {
       "provider": "ZMap.Source.Postgre.PostgreSource, ZMap.Source.Postgre",
-      "connectionString": "User ID=postgres;Password=GKe2GxJgPao;Host=192.168.31.78;Port=5432;Database=zserver_dev;Pooling=true;"
+      "connectionString": "User ID=postgres;Password=;Host=192.168.100.254;Port=5432;Database=zserver_dev;Pooling=true;"
     },
-    "zserver_4326_shp": {
+    "polygon_4326_shp": {
       "provider": "ZMap.Source.ShapeFile.ShapeFileSource, ZMap.Source.ShapeFile",
       "file": "shapes/polygon.shp"
     },
-    "zserver_3857_shp": {
+    "polygon_3857_shp": {
       "provider": "ZMap.Source.ShapeFile.ShapeFileSource, ZMap.Source.ShapeFile",
       "file": "shapes/polygon_3857.shp"
     },
-    "cd": {
+    "polygon_3857_cog_tiff": {
       "provider": "ZMap.Source.CloudOptimizedGeoTIFF.COGGeoTiffSource, ZMap.Source.CloudOptimizedGeoTIFF",
-      "file": "/Users/lewis/Downloads/jiangning_01_20241031_05.tif"
+      "file": "shapes/polygon_3857_cog.tif"
     },
-    "qtz": {
-      "provider": "ZMap.Source.CloudOptimizedGeoTIFF.COGGeoTiffSource, ZMap.Source.CloudOptimizedGeoTIFF",
-      "file": "/Users/lewis/Downloads/前童镇_DOM_webmerc_cog.tif"
-    },
-    "tianditu_c": {
-      "provider": "ZMap.Source.RemoteWmtsSource, ZMap",
-      "url": "https://t3.tianditu.gov.cn/img_c/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=c&FORMAT=tiles&TILECOL={2}&TILEROW={1}&TILEMATRIX={0}&tk="
-    },
-    "tianditu_w": {
-      "provider": "ZMap.Source.RemoteWmtsSource, ZMap",
-      "url": "https://t3.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILECOL={2}&TILEROW={1}&TILEMATRIX={0}&tk="
+    "earthdata": {
+      "provider": "ZMap.Source.Wmts.RemoteWmtsSource, ZMap.Source.Wmts",
+      "layer": "BlueMarble_NextGeneration",
+      "style": "default",
+      "matrixSet": "GoogleMapsCompatible_Level8",
+      "format": "image/jpeg",
+      "url": "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/wmts.cgi?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=BlueMarble_NextGeneration&STYLE=default&TILEMATRIXSET=GoogleMapsCompatible_Level8&FORMAT=image/jpeg&TILECOL={2}&TILEROW={1}&TILEMATRIX={0}"
     }
   },
   "styleGroups": {
@@ -38,7 +43,6 @@
       "styles": [
         {
           "color": "#66FF99",
-          "width": "1",
           "type": "fill",
           "opacity": "0.7"
         },
@@ -95,7 +99,6 @@
     "polygon": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
       "source": "zserver",
       "sourceTable": "polygon",
       "sourceGeometry": "geom",
@@ -115,7 +118,6 @@
     "polygon_3857": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
       "source": "zserver",
       "sourceTable": "polygon_3857",
       "sourceGeometry": "geom",
@@ -135,10 +137,7 @@
     "polygon_4326_shp": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
-      "source": "zserver_4326_shp",
-      "sourceTable": "polygon",
-      "sourceGeometry": "geom",
+      "source": "polygon_4326_shp",
       "sourceSRID": 4326,
       "buffers": [
         {
@@ -155,8 +154,7 @@
     "polygon_3857_shp": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
-      "source": "zserver_3857_shp",
+      "source": "polygon_3857_shp",
       "sourceSRID": 3857,
       "buffers": [
         {
@@ -170,29 +168,15 @@
         "polygon"
       ]
     },
-    "tianditu_c": {
+    "earthdata": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
-      "source": "tianditu_c"
+      "source": "earthdata"
     },
-    "tianditu_w": {
+    "polygon_3857_cog_tiff": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
-      "source": "tianditu_w"
-    },
-    "cd": {
-      "resourceGroup": "zserver",
-      "services": [],
-      "extent": [],
-      "source": "cd"
-    },
-    "qtz": {
-      "resourceGroup": "zserver",
-      "services": [],
-      "extent": [],
-      "source": "qtz"
+      "source": "polygon_3857_cog_tiff"
     }
   }
 }

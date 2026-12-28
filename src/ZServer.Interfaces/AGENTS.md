@@ -7,7 +7,10 @@ Orleans grain interfaces defining the distributed actor contracts for WMS, WMTS,
 ```
 ZServer.Interfaces/
 ├── WMS/IWMSGrain.cs             # WMS grain: GetCapabilities, GetMap, GetFeatureInfo
-├── WMTS/IWMTSGrain.cs           # WMTS grain contract
+├── Configuration/IConfigurationGrain.cs # Cluster configuration metadata, version-keyed payload and manager lease; GetAsync is obsolete compatibility only
+├── Permission/OrleansCallerContext.cs # Shared Orleans RequestContext caller identity propagation protocol
+├── WMTS/IWMTSGrain.cs           # WMTS tile grain contract
+├── WMTS/IWmtsCapabilitiesGrain.cs # WMTS capabilities grain contract
 ├── XYZ/IXyzGrain.cs             # XYZ tile grain (z/x/y)
 ├── RESTFUL/IRestful.cs          # RESTful data operations grain
 ├── Obsolete/                    # Deprecated grain interfaces
@@ -29,6 +32,7 @@ ZServer.Interfaces/
 - **Grain keying**: All grains use integer keys via `IGrainWithIntegerKey` (maps to layer hash)
 - **Response model**: Every grain method returns `ValueTask<ZServerResponse>` — typed wrapper with status, body, content-type
 - **OGC parameters**: Passed as individual params (layers, srs, bbox, width, height, format) not DTOs
+- **Application internals**: Use strongly typed requests in `ZServer.Protocol`; `ZServer`/`ZServer.Grains` compatibility adapters convert at the Orleans boundary
 - **Error propagation**: `ServerException` with OGC exception codes → API layer converts to XML/JSON error
 - **Obsolete interfaces**: Moved to `Obsolete/` dir — do NOT reference in new code
 

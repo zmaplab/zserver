@@ -7,8 +7,12 @@ public sealed record RenderTargetDescriptor(
     int Width,
     int Height,
     ModelExtent Extent,
-    int Srid,
-    string Format,
     bool Transparent,
-    string BackgroundColor,
-    double PixelRatio);
+    string BackgroundColor)
+{
+    /// <summary>后端读取本地样式资源时使用的共享文件访问策略。</summary>
+    public SourceFilePolicy ResourcePolicy { get; init; }
+
+    /// <summary>固定本次目标所属的运行时快照版本。</summary>
+    public long SnapshotVersion { get; init; }
+}

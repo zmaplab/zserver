@@ -8,34 +8,32 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="DotNetCore.Compile.Environment" Version="3.2.0"/>
-        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.0" />
-        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
-        <!--        <PackageReference Include="Lib.Harmony" Version="2.2.2"/>-->
-        <!--        <PackageReference Include="Microsoft.Extensions.Hosting" Version="9.0.3" />-->
-        <PackageReference Include="RemoteConfiguration.Json.Aliyun" Version="0.1.2"/>
-        <PackageReference Include="Serilog.AspNetCore" Version="11.0.0" />
+        <PackageReference Include="Dapper" Version="2.1.100" />
+        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
+        <PackageReference Include="NetTopologySuite.IO.GeoJSON4STJ" Version="4.0.0" />
+        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
+        <PackageReference Include="Serilog.AspNetCore" Version="11.0.1" />
         <PackageReference Include="Serilog.Enrichers.Environment" Version="3.0.1"/>
         <PackageReference Include="Serilog.Enrichers.HttpHeader" Version="1.0.0"/>
         <PackageReference Include="Serilog.Enrichers.Thread" Version="4.0.0"/>
         <PackageReference Include="Serilog.Expressions" Version="5.1.0" />
-        <PackageReference Include="Serilog.Sinks.Async" Version="2.1.0"/>
+        <PackageReference Include="Serilog.Sinks.Async" Version="2.2.0" />
         <PackageReference Include="Serilog.Sinks.OpenTelemetry" Version="4.3.0" />
         <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.2"/>
         <PackageReference Update="Microsoft.SourceLink.GitHub" Version="1.1.1"/>
-        <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
-        <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
-        <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
-        <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
-        <PackageReference Include="OpenTelemetry.Instrumentation.Runtime" Version="1.21.0" />
+        <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+        <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.22.0" />
+        <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
+        <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.22.0" />
+        <PackageReference Include="OpenTelemetry.Instrumentation.Runtime" Version="1.22.0" />
         <PackageReference Include="Dapr.AspNetCore" Version="1.17.3"/>
+        <PackageReference Include="DotNetCore.Compile.Environment" Version="3.2.0"/>
     </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\ZMap.DynamicCompiler\ZMap.DynamicCompiler.csproj"/>
-        <ProjectReference Include="..\ZMap.Source.CloudOptimizedGeoTIFF\ZMap.Source.CloudOptimizedGeoTIFF.csproj"/>
-        <ProjectReference Include="..\ZMap.Source.Postgre\ZMap.Source.Postgre.csproj"/>
-        <ProjectReference Include="..\ZMap.Source.ShapeFile\ZMap.Source.ShapeFile.csproj"/>
+        <ProjectReference Include="..\ZServer.Hosting\ZServer.Hosting.csproj"/>
+        <ProjectReference Include="..\ZServer.Interfaces\ZServer.Interfaces.csproj"/>
         <ProjectReference Include="..\ZServer.Silo\ZServer.Silo.csproj"/>
     </ItemGroup>
 
@@ -92,6 +90,9 @@
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </None>
         <None Update="shapes\polygon_3857.shx">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </None>
+        <None Update="shapes\polygon_3857_cog.tif">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </None>
         <None Update="Slds\polygon.sld">

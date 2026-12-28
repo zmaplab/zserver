@@ -579,6 +579,93 @@ public class ModelCoreTests
         ModelValidation.ValidateLayerDataBinding(CreateBinding());
     }
 
+    /// <summary>数据绑定的不可变数组按内容参与记录相等性和哈希计算。</summary>
+    [Fact]
+    public void LayerDataBindingEqualityUsesCollectionContents()
+    {
+        var first = CreateBinding() with
+        {
+            Fields = ["name", "status"],
+            Buffers =
+            [
+                new BufferRule
+                {
+                    VisibleLimit = new VisibleLimit(VisibleLimitUnits.Matrix, 0, 10),
+                    Size = 64
+                }
+            ]
+        };
+        var second = CreateBinding() with
+        {
+            Fields = ["name", "status"],
+            Buffers =
+            [
+                new BufferRule
+                {
+                    VisibleLimit = new VisibleLimit(VisibleLimitUnits.Matrix, 0, 10),
+                    Size = 64
+                }
+            ]
+        };
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+    }
+
+    /// <summary>数据源元数据的字段列表按内容参与记录相等性和哈希计算。</summary>
+    [Fact]
+    public void SourceInfoEqualityUsesFieldContents()
+    {
+        var first = CreateSourceInfo() with
+        {
+            Fields =
+            [
+                new SourceField { Name = "id", Type = "int" },
+                new SourceField { Name = "name", Type = "text" }
+            ]
+        };
+        var second = CreateSourceInfo() with
+        {
+            Fields =
+            [
+                new SourceField { Name = "id", Type = "int" },
+                new SourceField { Name = "name", Type = "text" }
+            ]
+        };
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        Assert.NotEqual(first, second with
+        {
+            Fields =
+            [
+                new SourceField { Name = "name", Type = "text" },
+                new SourceField { Name = "id", Type = "int" }
+            ]
+        });
+    }
+
+    /// <summary>图层定义的不可变集合按内容参与记录相等性和哈希计算。</summary>
+    [Fact]
+    public void LayerDefinitionEqualityUsesCollectionContents()
+    {
+        var first = CreateLayer("roads") with
+        {
+            AvailableStyles = ["day", "night"],
+            Services = ImmutableHashSet.Create(ServiceType.WMS, ServiceType.WMTS)
+        };
+        var second = CreateLayer("roads") with
+        {
+            AvailableStyles = ["day", "night"],
+            Services = ImmutableHashSet.Create(ServiceType.WMTS, ServiceType.WMS)
+        };
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        Assert.NotEqual(first, second with { AvailableStyles = ["night", "day"] });
+        Assert.NotEqual(first, second with { Services = ImmutableHashSet.Create(ServiceType.WMS) });
+    }
+
     /// <summary>空字段集合与空缓冲列表合法，表示不限制字段且不扩大读取范围。</summary>
     [Fact]
     public void DataBindingAllowsUnrestrictedFieldsAndNoBuffers()
@@ -893,6 +980,31 @@ public class ModelCoreTests
         ModelValidation.ValidateLayerGroup(CreateGroup("group", "roads"));
     }
 
+    /// <summary>独立集合的图层组按列表顺序与协议集合内容比较。</summary>
+    [Fact]
+    public void LayerGroupEqualityUsesCollectionContents()
+    {
+        var first = CreateGroup("group", "roads", "water") with
+        {
+            CoordinateSystems = [4326, 3857],
+            Services = ImmutableHashSet.Create(ServiceType.WMS, ServiceType.WMTS)
+        };
+        var second = CreateGroup("group", "roads", "water") with
+        {
+            CoordinateSystems = [4326, 3857],
+            Services = ImmutableHashSet.Create(ServiceType.WMTS, ServiceType.WMS)
+        };
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        Assert.NotEqual(first, second with { LayerIds = ["water", "roads"] });
+        Assert.NotEqual(first, second with { CoordinateSystems = [3857, 4326] });
+        Assert.NotEqual(first, second with { Services = ImmutableHashSet.Create(ServiceType.WMS) });
+        Assert.NotEqual(first, second with { Services = null });
+        Assert.NotEqual(first, second with { LayerIds = default });
+        _ = (second with { LayerIds = default, CoordinateSystems = default }).GetHashCode();
+    }
+
     /// <summary>图层组缺少名称或资源分组时报告路径。</summary>
     [Theory]
     [InlineData("name")]
@@ -1093,14 +1205,24 @@ public class ModelCoreTests
             "layers.roads.visibleLimit.min", "range");
     }
 
-    /// <summary>可见范围上界必须大于零。</summary>
+    /// <summary>可见范围上界不得为负数。</summary>
     [Fact]
-    public void VisibleLimitRejectsNonPositiveMaximum()
+    public void VisibleLimitRejectsNegativeMaximum()
     {
-        var limit = new VisibleLimit(VisibleLimitUnits.Matrix, null, 0);
+        var limit = new VisibleLimit(VisibleLimitUnits.Matrix, null, -1);
 
         AssertValidationError(() => ModelValidation.ValidateVisibleLimit(limit, "layers.roads.visibleLimit"),
             "layers.roads.visibleLimit.max", "range");
+    }
+
+    /// <summary>零上界合法，仍保持上界不包含的语义。</summary>
+    [Fact]
+    public void VisibleLimitAcceptsZeroMaximum()
+    {
+        var limit = new VisibleLimit(VisibleLimitUnits.Matrix, null, 0);
+        ModelValidation.ValidateVisibleLimit(limit, "layers.roads.visibleLimit");
+        Assert.False(limit.IsVisible(0));
+        Assert.True(limit.IsVisible(-1));
     }
 
     /// <summary>可见范围上界不得为非有限值。</summary>
@@ -1382,7 +1504,6 @@ public class ModelCoreTests
         return new LayerDataBinding
         {
             SourceId = "roads",
-            DefinitionFilter = "status = 1",
             Fields = ["name", "status"],
             Buffers =
             [

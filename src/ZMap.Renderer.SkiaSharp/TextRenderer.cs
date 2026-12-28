@@ -7,7 +7,7 @@ using ZMap.Style;
 
 namespace ZMap.Renderer.SkiaSharp;
 
-public class TextRenderer(TextSymbolizer style) : SkiaRenderer, ITextRenderer<SKCanvas>
+public class TextRenderer(TextSymbolizer style) : SkiaRenderer
 {
     public override void Render(SKCanvas graphics, Geometry geometry, Envelope extent, int width, int height,
         ExpressionContext context)
@@ -46,6 +46,8 @@ public class TextRenderer(TextSymbolizer style) : SkiaRenderer, ITextRenderer<SK
         var transform = style.Transform?.Evaluate(context, TextTransform.None) ?? TextTransform.None;
         var offset = style.Offset?.Evaluate(context);
         var translate = style.Translate?.Evaluate(context);
+        if (offset != null && (offset.Length != 2 || Array.Exists(offset, value => !float.IsFinite(value))))
+            throw new UnsupportedRenderingEffectException("Text offset must contain two finite values.");
         if ((translate != null && Array.Exists(translate, x => x != 0)) ||
             (style.Radius?.Evaluate(context) ?? 0) != 0 ||
             !string.IsNullOrEmpty(style.RadiusColor?.Evaluate(context)) ||
@@ -99,8 +101,9 @@ public class TextRenderer(TextSymbolizer style) : SkiaRenderer, ITextRenderer<SK
         }
 
         var alignValue = style.Align?.Evaluate(context);
-        if (!string.IsNullOrEmpty(alignValue) && !Enum.TryParse<SKTextAlign>(alignValue, true, out _))
-            throw new UnsupportedRenderingEffectException($"Unsupported text alignment '{alignValue}'.");
+        if (!string.IsNullOrEmpty(alignValue) &&
+            (!Enum.TryParse<SKTextAlign>(alignValue, true, out var parsedAlign) || !Enum.IsDefined(parsedAlign)))
+            throw new UnsupportedRenderingEffectException("Unsupported text alignment.");
         var align = Enum.TryParse<SKTextAlign>(alignValue, true, out var a) ? a : SKTextAlign.Center;
         graphics.DrawText(text, offsetX, offsetY, align, font, paint);
     }
@@ -138,13 +141,16 @@ public class TextRenderer(TextSymbolizer style) : SkiaRenderer, ITextRenderer<SK
         return paint;
     }
 
-    protected override SKFont CreateFont(ExpressionContext context)
+    private SKFont CreateFont(ExpressionContext context)
     {
         var fontFamily = style.Font?.Evaluate(context)?.ElementAtOrDefault(0);
         var size = style.Size?.Evaluate(context, 14) ?? 14;
+        var rotate = style.Rotate?.Evaluate(context, 0) ?? 0;
+        if (size <= 0 || !float.IsFinite(rotate))
+            throw new UnsupportedRenderingEffectException("Text size or rotation is invalid.");
         var font = FontUtility.Get(fontFamily).ToFont();
         font.Size = size;
-        font.SkewX = style.Rotate?.Evaluate(context, 0) ?? 0;
+        font.SkewX = rotate;
         return font;
     }
 }

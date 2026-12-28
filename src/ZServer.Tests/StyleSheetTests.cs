@@ -8,16 +8,17 @@ using Xunit;
 using ZMap;
 using ZMap.Extensions;
 using ZMap.DynamicCompiler;
+using ZMap.Engine.Runtime;
 using ZMap.Infrastructure;
 using ZMap.Model;
 using ZMap.Renderer.SkiaSharp.Utilities;
 using ZMap.Renderer.SkiaSharp;
-using ZMap.Source.Postgre;
 using ZMap.Source.ShapeFile;
 using ZMap.Style;
-using ZServer.Extensions;
-using ZServer.Model;
-using ZServer.Runtime;
+using ZMap.Configuration.Extensions;
+using ZMap.Configuration.Migration;
+using ZMap.Configuration;
+using ZMap.Configuration.Stores;
 using ZServer.Secrets;
 using ZServer.Store;
 
@@ -27,29 +28,27 @@ namespace ZServer.Tests;
 [Collection("Style configuration isolation")]
 public class StyleSheetTests
 {
-    /// <summary>V2 规则使用不可变符号数组，并按 Scope 计算 Else 规则。</summary>
+    /// <summary>V2 规则的公开 Scope 不影响样式表全局 Else。</summary>
     [Fact]
-    public void V2RulesMatchByScopeAndKeepSymbolizers()
+    public void V2RulesMatchGloballyAndKeepSymbolizers()
     {
         var ordinary = new StyleRule
         {
             Id = "ordinary",
             Scope = "roads",
-            ZoomUnit = ZoomUnits.Matrix,
             Symbolizers = [new FillSymbolizer()]
         };
         var otherwise = new StyleRule
         {
             Id = "else",
             Scope = "buildings",
-            ElseRule = true,
-            ZoomUnit = ZoomUnits.Matrix
+            ElseRule = true
         };
         var sheet = new StyleSheet([ordinary, otherwise]);
 
         var result = sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix));
 
-        Assert.Equal(["ordinary", "else"], result.Select(rule => rule.Id));
+        Assert.Equal(["ordinary"], result.Select(rule => rule.Id));
         Assert.Single(ordinary.Symbolizers);
         Assert.IsType<FillSymbolizer>(ordinary.Symbolizers[0]);
     }
@@ -58,16 +57,15 @@ public class StyleSheetTests
     [Fact]
     public void ClonePreservesV2OnlySymbolizers()
     {
-        var fill = new FillSymbolizer { MinZoom = 2 };
+        var fill = new FillSymbolizer { VisibleLimit = new(VisibleLimitUnits.Scale, 2, null) };
         var original = new StyleRule { Id = "roads", Symbolizers = [fill, new LineSymbolizer()] };
-        var clone = original.Clone();
+        var clone = original.CloneForRuntime();
 
         Assert.Collection(clone.Symbolizers,
             symbol => Assert.IsType<FillSymbolizer>(symbol),
             symbol => Assert.IsType<LineSymbolizer>(symbol));
         Assert.NotSame(fill, clone.Symbolizers[0]);
-        clone.Symbolizers[0].MinZoom = 7;
-        Assert.Equal(2, fill.MinZoom);
+        Assert.Equal(2, clone.Symbolizers[0].VisibleLimit.Value.MinValue);
     }
 
     /// <summary>无法安全复制的符号器会明确拒绝，而不是在新规则中丢失。</summary>
@@ -75,7 +73,7 @@ public class StyleSheetTests
     public void CloneRejectsUnsupportedSymbolizer()
     {
         var rule = new StyleRule { Symbolizers = [new UnsupportedSymbolizer()] };
-        Assert.Throws<NotSupportedException>(() => rule.Clone());
+        Assert.Throws<NotSupportedException>(() => rule.CloneForRuntime());
     }
 
     private sealed class UnsupportedSymbolizer : Symbolizer { }
@@ -84,19 +82,18 @@ public class StyleSheetTests
     [Fact]
     public void CloneSupportsV2SymbolizerWithoutLegacyStyle()
     {
-        var symbol = new CopyableSymbolizer { MinZoom = 3 };
+        var symbol = new CopyableSymbolizer { VisibleLimit = new(VisibleLimitUnits.Scale, 3, null) };
         var rule = new StyleRule { Symbolizers = [symbol] };
         var runtimeCopy = rule.CloneForRuntime();
         var copy = Assert.IsType<CopyableSymbolizer>(Assert.Single(runtimeCopy.Symbolizers));
 
         Assert.NotSame(symbol, copy);
-        copy.MinZoom = 8;
-        Assert.Equal(3, symbol.MinZoom);
+        Assert.Equal(3, copy.VisibleLimit.Value.MinValue);
     }
 
     private sealed class CopyableSymbolizer : Symbolizer
     {
-        protected internal override Symbolizer CloneForSnapshot() => new CopyableSymbolizer { MinZoom = MinZoom };
+        protected internal override Symbolizer CloneForSnapshot() => new CopyableSymbolizer { VisibleLimit = VisibleLimit };
     }
 
     /// <summary>符号器复制实现返回原对象时必须拒绝共享可变状态。</summary>
@@ -104,7 +101,7 @@ public class StyleSheetTests
     public void CloneRejectsSharedSymbolizer()
     {
         var rule = new StyleRule { Symbolizers = [new SharedSymbolizer()] };
-        Assert.Throws<InvalidOperationException>(() => rule.Clone());
+        Assert.Throws<InvalidOperationException>(() => rule.CloneForRuntime());
     }
 
     private sealed class SharedSymbolizer : Symbolizer
@@ -124,34 +121,33 @@ public class StyleSheetTests
     [Fact]
     public void DefaultSymbolizerArrayIsNormalizedToEmpty()
     {
-        var sheet = new StyleSheet([new StyleRule { Symbolizers = default }]);
+        var original = new StyleRule { Symbolizers = default };
+        var sheet = new StyleSheet([original]);
         Assert.False(Assert.Single(sheet.Rules).Symbolizers.IsDefault);
         Assert.Empty(sheet.Rules[0].Symbolizers);
+        Assert.True(original.Symbolizers.IsDefault);
     }
 
-    /// <summary>V2 Else 规则携带过滤条件时在匹配阶段拒绝。</summary>
+    /// <summary>V2 Else 规则携带过滤条件时在构建阶段拒绝。</summary>
     [Fact]
     public void V2ElseRuleWithFilterIsRejected()
     {
-        var sheet = new StyleSheet([
+        Assert.Throws<InvalidOperationException>(() => new StyleSheet([
             new StyleRule
             {
                 ElseRule = true,
                 Filter = StyleValueFactory.Constant<bool?>(true)
             }
-        ]);
-
-        Assert.Throws<InvalidOperationException>(() =>
-            sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)));
+        ]));
     }
 
     /// <summary>多个普通规则按原序命中，空符号规则同样阻止 Else。</summary>
     [Fact]
     public void OrdinaryRulesMatchInOrderAndSuppressElse()
     {
-        var first = new StyleRule { Name = "first", ZoomUnit = ZoomUnits.Matrix };
-        var otherwise = new StyleRule { Name = "else", ElseRule = true, ZoomUnit = ZoomUnits.Matrix };
-        var second = new StyleRule { Name = "second", Filter = StyleValueFactory.Constant<bool?>(true), ZoomUnit = ZoomUnits.Matrix };
+        var first = new StyleRule { Name = "first" };
+        var otherwise = new StyleRule { Name = "else", ElseRule = true };
+        var second = new StyleRule { Name = "second", Filter = StyleValueFactory.Constant<bool?>(true) };
         var sheet = new StyleSheet([first, otherwise, second]);
         Assert.Equal(new[] { first.Name, second.Name },
             sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)).Select(rule => rule.Name).ToArray());
@@ -163,29 +159,49 @@ public class StyleSheetTests
     {
         var scope = new object();
         var otherScope = new object();
-        var invisible = new StyleRule { Name = "invisible", LegacyScope = scope, MinZoom = 10, MaxZoom = 20, ZoomUnit = ZoomUnits.Matrix };
-        var unrelated = new StyleRule { Name = "unrelated", LegacyScope = otherScope, ZoomUnit = ZoomUnits.Matrix };
-        var otherwise = new StyleRule { Name = "else", LegacyScope = scope, ElseRule = true, ZoomUnit = ZoomUnits.Matrix };
+        var invisible = new StyleRule { Name = "invisible", LegacyScope = scope, VisibleLimit = new(VisibleLimitUnits.Matrix, 10, 20) };
+        var unrelated = new StyleRule { Name = "unrelated", LegacyScope = otherScope };
+        var otherwise = new StyleRule { Name = "else", LegacyScope = scope, ElseRule = true };
         var sheet = new StyleSheet([invisible, unrelated, otherwise]);
         Assert.Equal(new[] { unrelated.Name, otherwise.Name },
             sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)).Select(rule => rule.Name).ToArray());
-        Assert.Same(scope, otherwise.Clone().LegacyScope);
+        Assert.Same(scope, otherwise.CloneForRuntime().LegacyScope);
     }
 
     /// <summary>Else 不能同时包含显式过滤条件。</summary>
     [Fact]
     public void ElseWithFilterIsRejected()
     {
-        var sheet = new StyleSheet([new StyleRule { ElseRule = true, Filter = StyleValueFactory.Constant<bool?>(true) }]);
-        Assert.Throws<InvalidOperationException>(() => sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)));
+        Assert.Throws<InvalidOperationException>(() =>
+            new StyleSheet([new StyleRule { ElseRule = true, Filter = StyleValueFactory.Constant<bool?>(true) }]));
+    }
+
+    /// <summary>规则过滤表达式失败时只保留稳定的规则身份和错误类别。</summary>
+    [Fact]
+    public void RuleFilterFailureCarriesSafeRuleContext()
+    {
+        var sheet = new StyleSheet([
+            new StyleRule
+            {
+                Id = "rule-7",
+                Filter = new CompiledStyleValue<bool?>(_ => throw new KeyNotFoundException())
+            }
+        ]);
+
+        var exception = Assert.Throws<StyleRuleEvaluationException>(() =>
+            sheet.MatchRules(new ExpressionContext(), new Zoom(1, ZoomUnits.Matrix)));
+
+        Assert.Equal("rule-7", exception.RuleId);
+        Assert.Equal(StyleEvaluationError.MissingAttribute, exception.Error);
+        Assert.DoesNotContain("rule-7", exception.Message);
     }
 
     /// <summary>结构错误的过滤器和未知符号类型必须报告错误。</summary>
     [Fact]
     public async Task InvalidConfigurationIsRejected()
     {
-        Assert.Throws<ArgumentException>(() => JObject.Parse("{'filter': {}}").GetFilterExpressionV2());
-        Assert.Throws<ArgumentException>(() => JObject.Parse("{'filter': ' '}").GetFilterExpressionV2());
+        Assert.Throws<ArgumentException>(() => JObject.Parse("{'filter': {}}").GetFilterExpression());
+        Assert.Throws<ArgumentException>(() => JObject.Parse("{'filter': ' '}").GetFilterExpression());
         Assert.Throws<ArgumentException>(() => StyleValueFactory.FromScript<int>("{{ }}"));
         var store = new StyleRuleStore();
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.RefreshAsync(
@@ -217,15 +233,14 @@ public class StyleSheetTests
                             "second":{"styles":[]}}}
             """)]);
         var first = await store.FindAsync("first");
-        first.Name = "changed";
-        first.Symbolizers[0].MinZoom = 99;
+        Assert.NotNull(first);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.RefreshAsync(
             [JObject.Parse("""{"styleGroups":{"bad":{"styles":[{"type":"unknown"}]}}}""")]));
         var rules = await store.GetAllAsync();
         Assert.Equal(new[] { "first", "second" }, rules.Select(rule => rule.Name));
         Assert.Single(rules[0].Symbolizers);
-        Assert.Equal(0, rules[0].Symbolizers[0].MinZoom);
+        Assert.Null(rules[0].Symbolizers[0].VisibleLimit);
         Assert.Null(await store.FindAsync("bad"));
     }
 
@@ -243,9 +258,9 @@ public class StyleSheetTests
 
         var runtime = await runtimeStore.FindAsync("roads");
         Assert.Equal("roads", runtime.Name);
-        Assert.Equal(2, runtime.MinZoom);
-        Assert.Equal(12, runtime.MaxZoom);
-        Assert.Equal(ZoomUnits.Matrix, runtime.ZoomUnit);
+        Assert.Equal(2, runtime.VisibleLimit.Value.MinValue);
+        Assert.Equal(12, runtime.VisibleLimit.Value.MaxValue);
+        Assert.Equal(VisibleLimitUnits.Matrix, runtime.VisibleLimit.Value.Units);
         Assert.Equal(2, runtime.Symbolizers.Length);
         var runtimeFill = Assert.IsType<FillSymbolizer>(runtime.Symbolizers[0]);
         var runtimeLine = Assert.IsType<LineSymbolizer>(runtime.Symbolizers[1]);
@@ -283,13 +298,13 @@ public class StyleSheetTests
                     ["roads"] = new JObject { ["source"] = "roads", ["styleGroups"] = new JArray("valid") }
                 }
             };
-            using var snapshots = new RuntimeSnapshots(async (configurations, version, files, cancellationToken) =>
+            using var snapshots = new TestRuntimeSnapshots(async (configurations, version, files, cancellationToken) =>
             {
                 var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
                 var model = await store.BuildAsync(configurations, cancellationToken, files);
                 return new RuntimeSnapshotBuilder().Build(model, version);
             });
-            async Task<RuntimeSnapshots.Candidate> PrepareAsync() => await snapshots.PrepareAsync(
+            async Task<TestRuntimeSnapshots.Candidate> PrepareAsync() => await snapshots.PrepareAsync(
                 [configuration], default, new Dictionary<string, byte[]> { ["test.xml"] = await File.ReadAllBytesAsync(path) });
             const string prefix = "<StyledLayerDescriptor><Name>valid</Name><NamedLayer><Name>roads</Name>" +
                                   "<UserStyle><FeatureTypeStyle><Rule>";
@@ -300,8 +315,8 @@ public class StyleSheetTests
                 "</Stroke></LineSymbolizer>" + suffix);
             using (var candidate = await PrepareAsync()) Assert.True(candidate.Commit(default));
             using var original = snapshots.Acquire();
-            var rules = original.Snapshot.Model.StyleSheets["roads-default"].Rules;
-            var line = Assert.IsType<ZMap.Style.LineSymbolizer>(Assert.Single(Assert.Single(rules).Symbolizers));
+            var rules = original.Snapshot.Layers["roads"].DefaultStyleSheet.Rules;
+            var line = Assert.IsType<LineSymbolizer>(Assert.Single(Assert.Single(rules).Symbolizers));
             Assert.Equal(new[] { 1f, 2f }, line.DashArray.Evaluate(new ExpressionContext()));
 
             foreach (var (symbol, exceptionType) in new[]
@@ -358,12 +373,30 @@ public class StyleSheetTests
     [Fact]
     public void VisibilitySupportsUnboundedAndOneSidedRanges()
     {
-        var rule = new StyleRule { ZoomUnit = ZoomUnits.Scale };
-        Assert.True(rule.IsVisible(new Zoom(2, ZoomUnits.Matrix)));
-        rule.MinZoom = 10;
+        Assert.True(new StyleRule().IsVisible(new Zoom(2, ZoomUnits.Matrix)));
+        var rule = new StyleRule { VisibleLimit = new(VisibleLimitUnits.Scale, 10, null) };
         Assert.False(rule.IsVisible(new Zoom(9, ZoomUnits.Scale)));
         Assert.True(rule.IsVisible(new Zoom(10, ZoomUnits.Scale)));
-        Assert.False(rule.IsVisible(new Zoom(10, ZoomUnits.Matrix)));
+        Assert.Throws<InvalidOperationException>(() => rule.IsVisible(new Zoom(10, ZoomUnits.Matrix)));
+    }
+
+    /// <summary>显式零边界与无界不同，克隆后仍保持半开区间。</summary>
+    [Fact]
+    public void ExplicitVisibleBoundsArePreserved()
+    {
+        var rule = new StyleRule
+        {
+            VisibleLimit = new VisibleLimit(VisibleLimitUnits.Matrix, 0, 10),
+            Symbolizers = [new FillSymbolizer
+            {
+                VisibleLimit = new VisibleLimit(VisibleLimitUnits.Matrix, null, 0)
+            }]
+        };
+        var copy = rule.CloneForRuntime();
+        Assert.True(copy.IsVisible(new Zoom(0, ZoomUnits.Matrix)));
+        Assert.False(copy.IsVisible(new Zoom(10, ZoomUnits.Matrix)));
+        Assert.False(copy.Symbolizers[0].IsVisible(new Zoom(0, ZoomUnits.Matrix)));
+        Assert.Throws<InvalidOperationException>(() => copy.IsVisible(new Zoom(1, ZoomUnits.Scale)));
     }
 
     /// <summary>调用方修改输入或求值结果不会影响后续请求。</summary>
@@ -392,8 +425,8 @@ public class StyleSheetTests
             Symbolizers = [new ZMap.SLD.PolygonSymbolizer { Fill = new(), Stroke = new() }]
         }, null);
         Assert.Collection(Assert.Single(visitor.StyleRules).Symbolizers,
-             style => Assert.IsType<ZMap.Style.FillSymbolizer>(style),
-              style => Assert.IsType<ZMap.Style.LineSymbolizer>(style));
+             style => Assert.IsType<FillSymbolizer>(style),
+              style => Assert.IsType<LineSymbolizer>(style));
     }
 
     /// <summary>规则视图提前获取后，后续 SLD 规则仍按顺序加入视图。</summary>
@@ -408,7 +441,7 @@ public class StyleSheetTests
         Assert.Equal("roads", Assert.Single(rules).Name);
         var rule = Assert.Single(visitor.StyleRules);
         Assert.Equal("roads", rule.Id);
-        Assert.Equal(100, rule.MinZoom);
+        Assert.Equal(100, rule.VisibleLimit.Value.MinValue);
     }
 
     /// <summary>SLD 缺省填充和轮廓使用类型安全默认值，并能实际栅格化。</summary>
@@ -425,8 +458,8 @@ public class StyleSheetTests
                 "</PolygonSymbolizer></Rule></FeatureTypeStyle></UserStyle></NamedLayer></StyledLayerDescriptor>");
             var parsed = LegacySldParser.Parse(SldFileCapture.Capture(directory));
             var rule = Assert.Single(parsed["defaults"].Rules);
-            var fill = Assert.IsType<ZMap.Style.FillSymbolizer>(rule.Symbolizers[0]);
-            var line = Assert.IsType<ZMap.Style.LineSymbolizer>(rule.Symbolizers[1]);
+            var fill = Assert.IsType<FillSymbolizer>(rule.Symbolizers[0]);
+            var line = Assert.IsType<LineSymbolizer>(rule.Symbolizers[1]);
             var context = new ExpressionContext();
             Assert.Equal("fallback", fill.Color.Evaluate(context, "fallback"));
             Assert.Equal("fallback", line.LineCap.Evaluate(context, "fallback"));
@@ -456,6 +489,37 @@ public class StyleSheetTests
         }
     }
 
+    /// <summary>SLD 文本填充颜色能转换为文本规则，并保持访问器栈平衡。</summary>
+    [Fact]
+    public async Task SldTextFillIsConvertedWithoutStackUnderflow()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"zserver-sld-text-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory, "text.xml"),
+                "<StyledLayerDescriptor><Name>text</Name><NamedLayer><Name>roads</Name>" +
+                "<UserStyle><FeatureTypeStyle><Rule><TextSymbolizer><Label>" +
+                "<PropertyName>name</PropertyName></Label><Font>" +
+                "<SvgParameter name=\"font-size\">12</SvgParameter></Font>" +
+                "<Fill><CssParameter name=\"fill\">#ff0000</CssParameter>" +
+                "<CssParameter name=\"fill-opacity\">0.5</CssParameter></Fill>" +
+                "</TextSymbolizer></Rule></FeatureTypeStyle></UserStyle>" +
+                "</NamedLayer></StyledLayerDescriptor>");
+
+            var parsed = LegacySldParser.Parse(SldFileCapture.Capture(directory));
+            var symbolizer = Assert.IsType<TextSymbolizer>(
+                Assert.Single(parsed["text"].Rules).Symbolizers[0]);
+            var context = new ExpressionContext();
+            Assert.Equal("#ff0000", symbolizer.Color.Evaluate(context, "fallback"));
+            Assert.Equal(0.5f, symbolizer.Opacity.Evaluate(context, 1f));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
     /// <summary>不支持的 SLD 约束和不合法的颜色必须明确失败。</summary>
     [Fact]
     public void UnsupportedSldConstraintsAndInvalidColorsFail()
@@ -463,6 +527,106 @@ public class StyleSheetTests
         var visitor = new SldStyleVisitor();
         Assert.Throws<NotSupportedException>(() => visitor.Visit(new ZMap.SLD.FeatureTypeConstraint(), null));
         Assert.Throws<FormatException>(() => ColorUtility.GetColor("not-a-color"));
+    }
+
+    /// <summary>颜色十六进制按标准 CSS RGBA 解析，默认 opacity=1 与颜色 alpha 相乘。</summary>
+    [Theory]
+    [InlineData("#ff000080", 1f, 255, 0, 0, 128)]
+    [InlineData("#ff000080", 0.5f, 255, 0, 0, 64)]
+    [InlineData("#f008", 1f, 255, 0, 0, 136)]
+    [InlineData("#f008", 0.5f, 255, 0, 0, 68)]
+    [InlineData("#f00", 1f, 255, 0, 0, 255)]
+    [InlineData("#f00f", 1f, 255, 0, 0, 255)]
+    [InlineData("#ff0000ff", 1f, 255, 0, 0, 255)]
+    public void ColorUsesStandardRgbaHexOrder(string color, float opacity,
+        byte red, byte green, byte blue, byte alpha)
+    {
+        var parsed = ColorUtility.GetColor(color, opacity);
+        Assert.Equal(red, parsed.Red);
+        Assert.Equal(green, parsed.Green);
+        Assert.Equal(blue, parsed.Blue);
+        Assert.Equal(alpha, parsed.Alpha);
+    }
+
+    /// <summary>颜色自带透明度与样式透明度相乘，并保留实际输出像素。</summary>
+    [Fact]
+    public void FillMultipliesColorAlphaByOpacity()
+    {
+        var extent = new NetTopologySuite.Geometries.Envelope(0, 10, 0, 10);
+        var polygon = new NetTopologySuite.Geometries.GeometryFactory().ToGeometry(extent);
+        var fill = new FillSymbolizer
+        {
+            Color = StyleValueFactory.Constant("#ff000080"),
+            Opacity = StyleValueFactory.Constant<float?>(0.5f)
+        };
+        using var graphics = new SkiaGraphicsService(16, 16);
+        graphics.Render(extent, polygon, fill, new ExpressionContext());
+        using var stream = graphics.GetImage("image/png");
+        using var bitmap = SkiaSharp.SKBitmap.Decode(stream);
+        var pixel = bitmap.GetPixel(8, 8);
+        Assert.Equal(64, pixel.Alpha);
+        Assert.Equal(255, pixel.Red);
+        Assert.Equal(0, pixel.Green);
+        Assert.Equal(0, pixel.Blue);
+    }
+
+    /// <summary>动态填充图案未受支持时不得退化为纯色。</summary>
+    [Fact]
+    public void DynamicFillPatternIsRejected()
+    {
+        var extent = new NetTopologySuite.Geometries.Envelope(0, 10, 0, 10);
+        var polygon = new NetTopologySuite.Geometries.GeometryFactory().ToGeometry(extent);
+        var fill = new FillSymbolizer
+        {
+            Pattern = new CompiledStyleValue<string>(_ => "unsupported")
+        };
+        using var graphics = new SkiaGraphicsService(16, 16);
+        Assert.Throws<UnsupportedRenderingEffectException>(() =>
+            graphics.Render(extent, polygon, fill, new ExpressionContext()));
+    }
+
+    /// <summary>动态参数在绘制前校验，枚举数值不能绕过能力检查。</summary>
+    [Fact]
+    public void InvalidDynamicLineAndTextValuesAreRejected()
+    {
+        var extent = new NetTopologySuite.Geometries.Envelope(0, 10, 0, 10);
+        var point = new NetTopologySuite.Geometries.Point(5, 5);
+        var line = new LineSymbolizer
+        {
+            Width = new CompiledStyleValue<int?>(_ => -1)
+        };
+        Assert.Throws<UnsupportedRenderingEffectException>(() => new TestLineRenderer(line).Paint());
+        line = new LineSymbolizer
+        {
+            Width = StyleValueFactory.Constant<int?>(1),
+            LineCap = new CompiledStyleValue<string>(_ => "999")
+        };
+        Assert.Throws<UnsupportedRenderingEffectException>(() => new TestLineRenderer(line).Paint());
+        var text = new TextSymbolizer
+        {
+            Label = StyleValueFactory.Constant("text"),
+            Size = new CompiledStyleValue<int?>(_ => 0)
+        };
+        using var graphics = new SkiaGraphicsService(16, 16);
+        Assert.Throws<UnsupportedRenderingEffectException>(() =>
+            graphics.Render(extent, point, text, new ExpressionContext()));
+    }
+
+    /// <summary>默认标记图像的源透明度与动态透明度相乘。</summary>
+    [Fact]
+    public void MarkerOpacityAffectsOutputAlpha()
+    {
+        var extent = new NetTopologySuite.Geometries.Envelope(0, 10, 0, 10);
+        var marker = new MarkerSymbolizer
+        {
+            Size = StyleValueFactory.Constant<int?>(8),
+            Opacity = new CompiledStyleValue<float?>(_ => 0.5f)
+        };
+        using var graphics = new SkiaGraphicsService(16, 16);
+        graphics.Render(extent, new NetTopologySuite.Geometries.Point(5, 5), marker, new ExpressionContext());
+        using var stream = graphics.GetImage("image/png");
+        using var bitmap = SkiaSharp.SKBitmap.Decode(stream);
+        Assert.Equal(128, bitmap.GetPixel(8, 8).Alpha);
     }
 
     /// <summary>SLD 批量加载中不支持的约束必须向调用方报告。</summary>
@@ -478,12 +642,12 @@ public class StyleSheetTests
     {
         var sheet = new StyleSheet([new StyleRule { Name = "original", Symbolizers = [] }],
             "night", "Night", "Dark map");
-        var clone = new StyleSheet(sheet.Rules.Select(rule => rule.Clone()),
+        var clone = new StyleSheet(sheet.Rules.Select(rule => rule.CloneForRuntime()),
             sheet.Id, sheet.Name, sheet.Description);
         Assert.Equal("night", clone.Id);
         Assert.Equal("Night", clone.Name);
         Assert.Equal("Dark map", clone.Description);
-        clone.Rules[0].Name = "changed";
+        Assert.NotSame(sheet.Rules[0], clone.Rules[0]);
         Assert.Equal("original", sheet.Rules[0].Name);
     }
 
@@ -494,11 +658,10 @@ public class StyleSheetTests
         var style = new LineSymbolizer { DashArray = StyleValueFactory.Constant(new[] { 1f, 2f, 3f, 4f }) };
         using (var paint = new TestLineRenderer(style).Paint())
             Assert.NotNull(paint.PathEffect);
-        style.DashArray = StyleValueFactory.Constant(new[] { 1f, 2f, 3f });
+        style = new LineSymbolizer { DashArray = StyleValueFactory.Constant(new[] { 1f, 2f, 3f }) };
         // 动态非法值和不支持的效果使用同一个客户端错误分类。
         Assert.Throws<UnsupportedRenderingEffectException>(() => new TestLineRenderer(style).Paint());
-        style.DashArray = null;
-        style.GapWidth = StyleValueFactory.Constant<int?>(1);
+        style = new LineSymbolizer { GapWidth = StyleValueFactory.Constant<int?>(1) };
         Assert.Throws<UnsupportedRenderingEffectException>(() => new TestLineRenderer(style).Paint());
     }
 
@@ -519,7 +682,12 @@ public class StyleSheetTests
         var geometry = new NetTopologySuite.Geometries.Point(1, 1);
         var extent = new NetTopologySuite.Geometries.Envelope(0, 2, 0, 2);
         new TextRenderer(style).Render(skewCanvas, geometry, extent, 128, 64, new ExpressionContext());
-        style.Rotate = StyleValueFactory.Constant<float?>(0);
+        style = new TextSymbolizer
+        {
+            Label = StyleValueFactory.Constant("Label"),
+            Size = StyleValueFactory.Constant<int?>(24),
+            Rotate = StyleValueFactory.Constant<float?>(0)
+        };
         new TextRenderer(style).Render(plainCanvas, geometry, extent, 128, 64, new ExpressionContext());
         Assert.Contains(skewed.Pixels, color => color.Alpha > 0);
         Assert.False(skewed.Pixels.SequenceEqual(plain.Pixels));
@@ -547,13 +715,13 @@ public class StyleSheetTests
         var sld = "<StyledLayerDescriptor><Name>binding</Name><NamedLayer><Name>roads</Name>" +
                   "<UserStyle><FeatureTypeStyle><Rule><Name>one</Name></Rule></FeatureTypeStyle>" +
                   "</UserStyle></NamedLayer></StyledLayerDescriptor>";
-        using var snapshots = new RuntimeSnapshots(async (configurations, version, files, cancellationToken) =>
+        using var snapshots = new TestRuntimeSnapshots(async (configurations, version, files, cancellationToken) =>
         {
             var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
             var model = await store.BuildAsync(configurations, cancellationToken, files);
             return new RuntimeSnapshotBuilder().Build(model, version);
         });
-        async Task<RuntimeSnapshots.Candidate> PrepareAsync() => await snapshots.PrepareAsync(
+        async Task<TestRuntimeSnapshots.Candidate> PrepareAsync() => await snapshots.PrepareAsync(
             [config], default, new Dictionary<string, byte[]> { ["binding.xml"] = System.Text.Encoding.UTF8.GetBytes(sld) });
         using (var candidate = await PrepareAsync()) Assert.True(candidate.Commit(default));
         using var original = snapshots.Acquire();
@@ -619,13 +787,13 @@ public class StyleSheetTests
             }
         Assert.Equal(expected.Length, index);
 
-        var value = StyleValueFactory.FromFeatureEvaluator<string>(feature => (string)feature["color"]);
+        var value = StyleValueFactory.FromFeatureEvaluator(feature => (string)feature["color"]);
         var requestStyles = new[]
         {
             new StyleSheet([new StyleRule { Symbolizers = [new FillSymbolizer { Color = value }] }], "day"),
             new StyleSheet([new StyleRule { Symbolizers = [new FillSymbolizer { Color = value }] }], "night")
         };
-        System.Threading.Tasks.Parallel.For(0, 200, i =>
+        Parallel.For(0, 200, i =>
         {
             using var feature = new Feature(new NetTopologySuite.Geometries.Point(0, 0),
                 new Dictionary<string, dynamic> { ["color"] = i % 2 == 0 ? "#ff0000" : "#0000ff" });

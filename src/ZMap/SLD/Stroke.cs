@@ -73,21 +73,25 @@ public class Stroke
             throw new InvalidOperationException("SLD stroke requires a line style.");
         }
 
-        strokeStyle.Color =
-            Color.BuildExpressionV2<string>(visitor, extraData);
-        strokeStyle.Width =
-            Width.BuildExpressionV2<int?>(visitor, extraData);
-        strokeStyle.Opacity =
-            Opacity.BuildExpressionV2<float?>(visitor, extraData);
-        strokeStyle.LineJoin =
-            LineJoin.BuildExpressionV2<string>(visitor, extraData);
-        strokeStyle.LineCap =
-            LineCap.BuildExpressionV2<string>(visitor, extraData);
-        strokeStyle.DashOffset =
-            DashOffset.BuildExpressionV2<float?>(visitor, extraData);
-        strokeStyle.DashArray =
-            DashArray.BuildArrayExpressionV2<float[]>(visitor as IExpressionVisitor, extraData);
-
-        visitor.Push(strokeStyle);
+        visitor.Push(new ZMap.Style.LineSymbolizer
+        {
+            GeometryApplicability = strokeStyle.GeometryApplicability,
+            Filter = strokeStyle.Filter,
+            VisibleLimit = strokeStyle.VisibleLimit,
+            Pattern = strokeStyle.Pattern,
+            Translate = strokeStyle.Translate,
+            TranslateAnchor = strokeStyle.TranslateAnchor,
+            GapWidth = strokeStyle.GapWidth,
+            Offset = strokeStyle.Offset,
+            Blur = strokeStyle.Blur,
+            Gradient = strokeStyle.Gradient,
+            Color = Color.BuildExpressionV2<string>(visitor, extraData),
+            Width = Width.BuildExpressionV2<int?>(visitor, extraData),
+            Opacity = Opacity.BuildExpressionV2<float?>(visitor, extraData),
+            LineJoin = LineJoin.BuildExpressionV2<string>(visitor, extraData),
+            LineCap = LineCap.BuildExpressionV2<string>(visitor, extraData),
+            DashOffset = DashOffset.BuildExpressionV2<float?>(visitor, extraData),
+            DashArray = DashArray.BuildArrayExpressionV2<float[]>(visitor as IExpressionVisitor, extraData)
+        });
     }
 }

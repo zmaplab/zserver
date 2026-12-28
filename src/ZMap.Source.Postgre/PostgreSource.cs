@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Data;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -9,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using FreeSql.Internal.Model;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
@@ -18,11 +20,10 @@ using ZMap.Model;
 
 namespace ZMap.Source.Postgre;
 
-internal sealed class PostgreSource(string connectionString) : IDisposable, IValidatedSource,
-    IRequestFilterValidator
+internal sealed class PostgreSource : IDisposable, IValidatedSource, IRequestFilterValidator
 {
     /// <summary>数据源使用的数据库连接字符串。</summary>
-    public string ConnectionString { get; } = connectionString;
+    public string ConnectionString { get; }
     /// <summary>物理连接配置标识。</summary>
     public string ProfileId { get; set; }
     /// <summary>请求级数据源键。</summary>
@@ -44,15 +45,63 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
     /// <summary>允许读取的属性列集合；null 表示未限制。</summary>
     public HashSet<string> Properties { get; set; }
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<PostgreSource>);
-    private readonly SharedPools _pools = new();
+    private static bool EnableSensitiveDataLogging => string.Equals("true",
+        Environment.GetEnvironmentVariable("EnableSensitiveDataLogging"),
+        StringComparison.InvariantCultureIgnoreCase);
+    private readonly SharedPools _pools;
+    private static readonly MemoryCache BaseSqlCache = new(new MemoryCacheOptions { SizeLimit = 1024 });
+    private static readonly Lock BaseSqlLock = new();
     private int _disposed;
 
-    // 同一配置图中的克隆共享池；最后一个克隆释放时同步关闭所有数据源。
-    private sealed class SharedPools
+    private readonly record struct BaseSqlCacheKey(
+        string Table, string Geometry, string Id, string Properties, string Where, string OverlapOperator);
+
+    private sealed record BaseSqlEntry(string Sql, KeyValuePair<string, object>[] Parameters);
+
+    /// <summary>创建独立池作用域的数据源。</summary>
+    /// <param name="connectionString">数据库连接字符串。</param>
+    public PostgreSource(string connectionString)
+    {
+        ConnectionString = connectionString;
+        _pools = new SharedPools();
+    }
+
+    /// <summary>使用 Provider 共享连接池作用域创建数据源。</summary>
+    /// <param name="connectionString">数据库连接字符串。</param>
+    /// <param name="pools">同一连接档案共享的连接池作用域。</param>
+    internal PostgreSource(string connectionString, SharedPools pools)
+    {
+        ConnectionString = connectionString;
+        _pools = pools ?? throw new ArgumentNullException(nameof(pools));
+        _pools.AddRef();
+    }
+
+    // 同一 Provider 下的数据源与克隆共享池；最后一个数据源释放时同步关闭全部连接池。
+    internal sealed class SharedPools
     {
         internal readonly ResourceCache<(string ProfileId, string ConnectionString), NpgsqlDataSource> Cache =
             new(32, TimeSpan.FromMinutes(30), protectActiveResources: true);
         internal int References = 1;
+
+        internal void AddRef()
+        {
+            Interlocked.Increment(ref References);
+        }
+
+        internal void Release()
+        {
+            if (Interlocked.Decrement(ref References) == 0)
+            {
+                Cache.Dispose();
+            }
+        }
+    }
+
+    private static NpgsqlDataSource CreateDataSource((string ProfileId, string ConnectionString) profile)
+    {
+        var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
+        builder.UseNetTopologySuite();
+        return builder.Build();
     }
 
     /// <summary>连接数据库并检查发布图层依赖的表、几何列和字段。</summary>
@@ -94,12 +143,7 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
             datasets[i] = source;
             relations[i] = source.Table;
         }
-        using var lease = _pools.Cache.Acquire((ProfileId ?? "", ConnectionString), static profile =>
-        {
-            var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
-            builder.UseNetTopologySuite();
-            return builder.Build();
-        });
+        using var lease = _pools.Cache.Acquire((ProfileId ?? "", ConnectionString), CreateDataSource);
         await using var connection = await lease.Resource.OpenConnectionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = """
@@ -161,12 +205,7 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
         }
 
         using var lease = first._pools.Cache.Acquire((first.ProfileId ?? "", first.ConnectionString),
-            static profile =>
-            {
-                var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
-                builder.UseNetTopologySuite();
-                return builder.Build();
-            });
+            CreateDataSource);
         await using var connection = await lease.Resource.OpenConnectionAsync(cancellationToken);
         var columns = await ReadFieldsBatchAsync(connection, relations, cancellationToken);
         var result = ImmutableArray.CreateBuilder<PostgreSourceMetadata>(sources.Count);
@@ -283,12 +322,7 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
     internal async Task<PostgreSourceMetadata> DiscoverMetadataAsync(CancellationToken cancellationToken)
     {
         ValidateDefinition(true);
-        using var lease = _pools.Cache.Acquire((ProfileId ?? "", ConnectionString), static profile =>
-        {
-            var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
-            builder.UseNetTopologySuite();
-            return builder.Build();
-        });
+        using var lease = _pools.Cache.Acquire((ProfileId ?? "", ConnectionString), CreateDataSource);
         await using var connection = await lease.Resource.OpenConnectionAsync(cancellationToken);
 
         var relation = await ReadRelationAsync(connection, cancellationToken);
@@ -481,7 +515,9 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
     public async IAsyncEnumerable<Feature> GetFeaturesAsync(
         Envelope bbox,
         string fitler,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        [EnumeratorCancellation] CancellationToken cancellationToken = default,
+        IReadOnlySet<string> allowedFilterFields = null,
+        int? maxFeatures = null)
     {
         ArgumentNullException.ThrowIfNull(bbox);
         if (string.IsNullOrEmpty(Geometry))
@@ -494,22 +530,16 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
         //     $"SELECT CASE WHEN ST_HasArc({Geometry}) THEN {Geometry} ELSE ST_Simplify(ST_Force2D({Geometry}), 0.00001, true) END as geom{columnSql} from (SELECT {Geometry} as geom{columnSql} FROM {Table} WHERE {@where} {Geometry} && ST_MakeEnvelope({bbox.MinX}, {bbox.MinY},{bbox.MaxX},{bbox.MaxY}, {SRID})) t";
 
         var parameters = new Dictionary<string, object>();
-        var sql = GetRequestSql(fitler, parameters);
+        var sql = GetRequestSql(fitler, parameters, allowedFilterFields, maxFeatures);
 
-        if (EnvironmentVariables.EnableSensitiveDataLogging)
+        if (EnableSensitiveDataLogging)
         {
             Logger.Value.LogInformation("{Sql} {MinX}, {MinY}, {MaxX}, {MaxY}, {SRID}", sql, bbox.MinX,
                 bbox.MinY, bbox.MaxX, bbox.MaxY, Srid);
         }
 
-        using var dataSourceLease = _pools.Cache.Acquire(
-            (ProfileId ?? "", ConnectionString),
-            static profile =>
-            {
-                var builder = new NpgsqlDataSourceBuilder(profile.ConnectionString);
-                builder.UseNetTopologySuite();
-                return builder.Build();
-            });
+        using var dataSourceLease = _pools.Cache.Acquire((ProfileId ?? "", ConnectionString),
+            CreateDataSource);
         await using var conn = await dataSourceLease.Resource.OpenConnectionAsync(cancellationToken);
         await using var command = CreateReadCommand(conn, sql);
         command.Parameters.AddWithValue("MinX", bbox.MinX);
@@ -521,15 +551,22 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
         {
             command.Parameters.AddWithValue(parameter.Key, parameter.Value);
         }
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken);
+        var fieldCount = reader.FieldCount;
+        var columnNames = new string[fieldCount];
+        for (var i = 0; i < fieldCount; i++)
+        {
+            columnNames[i] = reader.GetName(i);
+        }
+
         while (await reader.ReadAsync(cancellationToken))
         {
-            var attributes = new Dictionary<string, dynamic>(StringComparer.Ordinal);
-            for (var i = 0; i < reader.FieldCount; i++)
+            var attributes = new Dictionary<string, dynamic>(fieldCount, StringComparer.Ordinal);
+            for (var i = 0; i < fieldCount; i++)
             {
-                attributes[reader.GetName(i)] = await reader.IsDBNullAsync(i, cancellationToken)
-                    ? null
-                    : reader.GetValue(i);
+                // SequentialAccess 要求按列序读取；几何等大字段按当前行分块读取，不缓存完整结果集。
+                var value = await reader.GetFieldValueAsync<object>(i, cancellationToken);
+                attributes[columnNames[i]] = value is DBNull ? null : value;
             }
 
             var f = CreateFeature(attributes);
@@ -586,20 +623,70 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
     /// <returns>当前数据集的基础 SQL。</returns>
     internal string GetBaseSql()
     {
-        return BuildBaseSql(new Dictionary<string, object>());
+        return GetBaseSqlEntry().Sql;
+    }
+
+    private BaseSqlEntry GetBaseSqlEntry()
+    {
+        var properties = Properties == null || Properties.Count == 0
+            ? string.Empty
+            : string.Join("\u001f", Properties.OrderBy(property => property, StringComparer.Ordinal));
+        var key = new BaseSqlCacheKey(Table, Geometry, Id, properties, Where, OverlapOperator ?? string.Empty);
+        if (BaseSqlCache.TryGetValue(key, out BaseSqlEntry cached))
+        {
+            return cached;
+        }
+
+        lock (BaseSqlLock)
+        {
+            if (BaseSqlCache.TryGetValue(key, out cached))
+            {
+                return cached;
+            }
+
+            var fixedParameters = new Dictionary<string, object>();
+            var sql = BuildBaseSql(fixedParameters);
+            var entry = new BaseSqlEntry(sql, fixedParameters.ToArray());
+            using var cacheEntry = BaseSqlCache.CreateEntry(key);
+            cacheEntry.Value = entry;
+            cacheEntry.Size = 1;
+            cacheEntry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(1);
+            return entry;
+        }
     }
 
     /// <summary>根据固定过滤和请求过滤构建参数化查询；两者以 AND 组合。</summary>
     /// <param name="requestFilter">请求过滤 JSON；为空时仅包含固定过滤。</param>
     /// <param name="parameters">查询参数集合，方法会追加固定和请求过滤参数。</param>
+    /// <param name="allowedFilterFields">请求过滤允许引用的字段白名单。</param>
+    /// <param name="maxFeatures">最大返回行数；非空时在数据库端追加参数化 LIMIT。</param>
     /// <returns>基础查询与请求过滤组合后的 SQL。</returns>
-    internal string GetRequestSql(string requestFilter, Dictionary<string, object> parameters)
+    internal string GetRequestSql(string requestFilter, Dictionary<string, object> parameters,
+        IReadOnlySet<string> allowedFilterFields = null, int? maxFeatures = null)
     {
         ArgumentNullException.ThrowIfNull(parameters);
-        var sql = BuildBaseSql(parameters);
+        if (maxFeatures is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxFeatures));
+        }
+
+        var baseSql = GetBaseSqlEntry();
+        foreach (var parameter in baseSql.Parameters)
+        {
+            parameters.Add(parameter.Key, parameter.Value);
+        }
+
+        var sql = baseSql.Sql;
         if (!string.IsNullOrWhiteSpace(requestFilter))
         {
-            sql += " AND (" + CompileRequestFilter(JObject.Parse(requestFilter), parameters, 0) + ")";
+            sql += " AND (" + CompileRequestFilter(JObject.Parse(requestFilter), parameters, 0,
+                allowedFilterFields) + ")";
+        }
+
+        if (maxFeatures.HasValue)
+        {
+            parameters.Add("MaxFeatures", maxFeatures.Value);
+            sql += " LIMIT @MaxFeatures";
         }
 
         return sql;
@@ -607,21 +694,30 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
 
     /// <summary>编译请求过滤以验证语法和参数数量；不会访问数据库。</summary>
     /// <param name="filter">请求过滤 JSON。</param>
-    /// <exception cref="ArgumentException">过滤为空、结构不受支持或过于复杂。</exception>
-    /// <exception cref="Newtonsoft.Json.JsonException">过滤不是合法 JSON。</exception>
+    /// <exception cref="ArgumentException">过滤为空、不是合法 JSON、结构不受支持或过于复杂。</exception>
     public void ValidateRequestFilter(string filter)
         => ValidateFilterExpression(filter);
 
     /// <summary>验证受控请求过滤的语法和复杂度，不连接数据库。</summary>
     /// <param name="filter">非空 JSON 过滤。</param>
-    /// <exception cref="ArgumentException">过滤为空、结构不受支持或过于复杂。</exception>
-    /// <exception cref="Newtonsoft.Json.JsonException">过滤不是合法 JSON。</exception>
-    internal static void ValidateFilterExpression(string filter)
+    /// <param name="allowedFilterFields"></param>
+    /// <exception cref="ArgumentException">过滤为空、不是合法 JSON、结构不受支持或过于复杂。</exception>
+    internal static void ValidateFilterExpression(string filter, IReadOnlySet<string> allowedFilterFields = null)
     {
         if (string.IsNullOrWhiteSpace(filter))
             throw new ArgumentException("Request filter is empty.");
-        var token = JObject.Parse(filter);
-        CompileRequestFilter(token, new Dictionary<string, object>(), 0);
+        JObject token;
+        try
+        {
+            token = JObject.Parse(filter);
+        }
+        catch (Newtonsoft.Json.JsonException exception)
+        {
+            // 对宿主保持统一的过滤参数错误契约，避免引擎依赖具体 JSON 库异常类型。
+            throw new ArgumentException("Request filter is not valid JSON.", nameof(filter), exception);
+        }
+
+        CompileRequestFilter(token, new Dictionary<string, object>(), 0, allowedFilterFields);
     }
 
     /// <summary>编译请求过滤器并附加到基础 SQL，供既有无固定过滤的调用方使用。</summary>
@@ -751,7 +847,9 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
         return sql.ToString();
     }
 
-    private static string CompileRequestFilter(JObject filter, Dictionary<string, object> parameters, int depth)
+    // 仅使用 FreeSql DynamicFilter 的操作符/逻辑语义将 JSON 过滤编译为参数化 SQL，避免拼接用户输入。
+    private static string CompileRequestFilter(JObject filter, Dictionary<string, object> parameters, int depth,
+        IReadOnlySet<string> allowedFilterFields = null)
     {
         if (depth > 16 || parameters.Count >= 256)
         {
@@ -762,6 +860,8 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
         if (!string.IsNullOrEmpty(field))
         {
             ValidateIdentifier(field, false);
+            if (allowedFilterFields != null && !allowedFilterFields.Contains(field))
+                throw new ArgumentException("Request filter field is not allowed.");
             var op = filter.GetValue("operator", StringComparison.OrdinalIgnoreCase)?.ToString();
             if (int.TryParse(op, out var numericOperator) &&
                 Enum.IsDefined(typeof(DynamicFilterOperator), numericOperator))
@@ -782,9 +882,15 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
                      op?.Equals("NotAny", StringComparison.OrdinalIgnoreCase) == true ||
                      op?.Equals("Range", StringComparison.OrdinalIgnoreCase) == true)
             {
-                var values = token is JArray array ? array : token?.Type == JTokenType.String
-                    ? new JArray(token.Value<string>().Split(','))
-                    : throw new ArgumentException("Request filter requires an array or comma-separated values.");
+                var values = token as JArray;
+                if (values == null)
+                {
+                    if (token?.Type != JTokenType.String)
+                        throw new ArgumentException("Request filter requires an array or comma-separated values.");
+                    values = new JArray();
+                    foreach (var value in token.Value<string>().Split(','))
+                        values.Add(value);
+                }
                 if (values.Count == 0 || values.Count > 256 - parameters.Count ||
                     (op.Equals("Range", StringComparison.OrdinalIgnoreCase) && values.Count != 2))
                 {
@@ -829,7 +935,8 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
             foreach (var child in children)
             {
                 if (child is not JObject childFilter) throw new ArgumentException("Invalid request filter.");
-                parts.Add("(" + CompileRequestFilter(childFilter, parameters, depth + 1) + ")");
+                parts.Add("(" + CompileRequestFilter(childFilter, parameters, depth + 1,
+                    allowedFilterFields) + ")");
             }
         }
         var logic = filter.GetValue("logic", StringComparison.OrdinalIgnoreCase)?.ToString();
@@ -863,15 +970,16 @@ internal sealed class PostgreSource(string connectionString) : IDisposable, IVal
         var clone = (PostgreSource)MemberwiseClone();
         clone.Properties = Properties == null ? null : new HashSet<string>(Properties);
         clone._disposed = 0;
-        Interlocked.Increment(ref _pools.References);
+        _pools.AddRef();
         return clone;
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0 &&
-            Interlocked.Decrement(ref _pools.References) == 0)
-            _pools.Cache.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _pools.Release();
+        }
     }
 
 }

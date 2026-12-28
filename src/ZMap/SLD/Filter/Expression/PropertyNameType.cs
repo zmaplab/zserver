@@ -11,7 +11,7 @@ public class PropertyNameType : ExpressionType
 
     public override object Accept(IExpressionVisitor visitor, object extraData)
     {
-        visitor.Push(CSharpExpressionV2.Create<dynamic>($"feature[\"{Text.Trim()}\"]"));
+        visitor.Push(CSharpExpression.Create<dynamic>($"feature[\"{Text.Trim()}\"]"));
         return null;
     }
 }

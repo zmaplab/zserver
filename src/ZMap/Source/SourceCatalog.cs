@@ -1,9 +1,5 @@
-using System;
-using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Net.Http;
 using System.Threading;
-using ZMap.Infrastructure;
 using ZMap.Model;
 
 namespace ZMap.Source;
@@ -41,7 +37,7 @@ public sealed class SourceCatalog : IDisposable
     /// <param name="providers">本次构建使用的全部 Provider。</param>
     /// <param name="filePolicy">文件访问策略；可为 null。</param>
     /// <param name="allowedRemoteEndpoints">允许访问的远端端点。</param>
-    /// <param name="httpClientFactory">HTTP 客户端工厂；可为 null。</param>
+    /// <param name="remoteClient">远端请求端口；可为 null。</param>
     /// <exception cref="ArgumentException">字典为 null 或缺少数据源对应的发现结果/Provider。</exception>
     public SourceCatalog(
         ImmutableDictionary<string, ConnectionProfileDefinition> profiles,
@@ -53,7 +49,7 @@ public sealed class SourceCatalog : IDisposable
         ImmutableArray<ISourceProvider> providers,
         SourceFilePolicy filePolicy,
         ImmutableArray<string> allowedRemoteEndpoints,
-        IHttpClientFactory httpClientFactory)
+        ISourceRemoteClient remoteClient)
     {
         Profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         Sources = sources ?? throw new ArgumentNullException(nameof(sources));
@@ -66,7 +62,7 @@ public sealed class SourceCatalog : IDisposable
         AllowedRemoteEndpoints = allowedRemoteEndpoints.IsDefault
             ? ImmutableArray<string>.Empty
             : allowedRemoteEndpoints;
-        HttpClientFactory = httpClientFactory;
+        RemoteClient = remoteClient;
 
         foreach (var sourceId in Sources.Keys)
         {
@@ -118,9 +114,9 @@ public sealed class SourceCatalog : IDisposable
     public ImmutableArray<string> AllowedRemoteEndpoints { get; }
 
     /// <summary>
-    /// HTTP 客户端工厂。
+    /// 远端请求端口。
     /// </summary>
-    public IHttpClientFactory HttpClientFactory { get; }
+    public ISourceRemoteClient RemoteClient { get; }
 
     /// <summary>
     /// 按数据源标识获取选定的 Provider。
@@ -180,7 +176,7 @@ public sealed class SourceCatalog : IDisposable
             ? profile
             : null;
         return new SourceOpenContext(ResolveConnection(sourceId), FilePolicy, AllowedRemoteEndpoints,
-            HttpClientFactory, endpoint);
+            RemoteClient, endpoint);
     }
 
     /// <summary>

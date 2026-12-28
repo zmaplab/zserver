@@ -21,11 +21,11 @@ public class PropertyIsGreaterThanOrEqualTo
         var compareExpression = Items[index == 0 ? 1 : 0];
 
         visitor.VisitObject(propertyExpression, extraData);
-        var leftExpression = (CSharpExpressionV2)visitor.Pop();
+        var leftExpression = (CSharpExpression)visitor.Pop();
         visitor.VisitObject(compareExpression, extraData);
-        var rightExpression = (CSharpExpressionV2)visitor.Pop();
+        var rightExpression = (CSharpExpression)visitor.Pop();
 
-        visitor.Push(CSharpExpressionV2.Create<bool>(
+        visitor.Push(CSharpExpression.Create<bool>(
             $"{(MatchCase ? string.Empty : "!")}({leftExpression.FuncName}(feature) >= {rightExpression.FuncName}(feature))"));
 
         return null;

@@ -1,7 +1,5 @@
-using System.Linq;
 using NetTopologySuite.Geometries;
 using SkiaSharp;
-using ZMap.Extensions;
 
 namespace ZMap.Renderer.SkiaSharp.Utilities;
 
@@ -10,20 +8,31 @@ public static class CoordinateTransformUtility
     public static SKPoint[] WordToExtent(Envelope extent, int width, int height,
         Coordinate[] coordinates)
     {
-        return coordinates
-            .Select(coordinate => WordToExtent(extent, width, height, coordinate)).ToArray();
+        var points = new SKPoint[coordinates.Length];
+        for (var i = 0; i < coordinates.Length; i++)
+        {
+            points[i] = WordToExtent(extent, width, height, coordinates[i]);
+        }
+
+        return points;
     }
 
     public static SKPoint WordToExtent(Envelope extent, int width, int height,
         Coordinate coordinate)
     {
-        if (coordinate.IsEmpty())
+        return WordToExtent(extent, width, height, coordinate.X, coordinate.Y);
+    }
+
+    /// <summary>投影单个坐标，避免为点缓冲创建临时 Coordinate。</summary>
+    public static SKPoint WordToExtent(Envelope extent, int width, int height, double x, double y)
+    {
+        if (double.IsNaN(x) || double.IsNaN(y))
         {
             return SKPoint.Empty;
         }
 
-        var x1 = width * (coordinate.X - extent.MinX) / (extent.MaxX - extent.MinX);
-        var y1 = height * (coordinate.Y - extent.MinY) / (extent.MaxY - extent.MinY);
+        var x1 = width * (x - extent.MinX) / (extent.MaxX - extent.MinX);
+        var y1 = height * (y - extent.MinY) / (extent.MaxY - extent.MinY);
         return new SKPoint((int)x1, height - (int)y1);
     }
 }

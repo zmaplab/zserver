@@ -1,7 +1,5 @@
 ﻿using System.Diagnostics;
-using System.Threading;
 using MessagePack;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using NetTopologySuite.Geometries;
 using ProjNet.CoordinateSystems;
@@ -31,10 +29,11 @@ internal sealed class COGGeoTiffSource : IDisposable, IFilePolicySource
     private SnapshotState _snapshot;
     private int _disposed;
 
-    private sealed class SnapshotState(SnapshotFileSet files)
+    private sealed class SnapshotState(string file, string cacheIdentity, TIFF tiff)
     {
-        public readonly SnapshotFileSet Files = files;
-        public TIFF Tiff;
+        public readonly string File = file;
+        public readonly string CacheIdentity = cacheIdentity;
+        public readonly TIFF Tiff = tiff;
         public int References = 1;
     }
     public string Key { get; set; }
@@ -63,25 +62,18 @@ internal sealed class COGGeoTiffSource : IDisposable, IFilePolicySource
     {
         FilePolicy?.Validate(_file);
         if (_snapshot != null) return Task.CompletedTask;
-        var state = new SnapshotState(SnapshotFileSet.Create(_file, [], []));
-        try
-        {
-            using var stream = File.OpenRead(state.Files.File);
-            var tuple = TIFFUtility.ReadTiffInfo(stream);
-            GridSet = tuple.GridSet ?? throw new ArgumentException("无法获取栅格配置信息");
-            state.Tiff = tuple.Tiff;
-            CoordinateSystem = tuple.CoordinateSystem;
-            Srid = GridSet.SRID;
-            Envelope = GridSet.Extent;
-            MaxZoom = tuple.MaxZoom;
-            _snapshot = state;
-        }
-        catch
-        {
-            state.Files.Dispose();
-            throw;
-        }
-
+        var stamp = new FileInfo(_file);
+        if (!stamp.Exists)
+            throw new FileNotFoundException($"Source file '{_file}' was not found.");
+        var cacheIdentity = $"{stamp.Length}:{stamp.LastWriteTimeUtc.Ticks}";
+        using var stream = File.OpenRead(_file);
+        var tuple = TIFFUtility.ReadTiffInfo(stream);
+        GridSet = tuple.GridSet ?? throw new ArgumentException("无法获取栅格配置信息");
+        CoordinateSystem = tuple.CoordinateSystem;
+        Srid = GridSet.SRID;
+        Envelope = GridSet.Extent;
+        MaxZoom = tuple.MaxZoom;
+        _snapshot = new SnapshotState(_file, cacheIdentity, tuple.Tiff);
         return Task.CompletedTask;
     }
 
@@ -148,7 +140,7 @@ internal sealed class COGGeoTiffSource : IDisposable, IFilePolicySource
             return null;
         }
 
-        var tuple = Utility.GetTiffPath(_snapshot.Files.File, matrix, row, col);
+        var tuple = Utility.GetTiffPath(_snapshot.File, matrix, row, col, _snapshot.CacheIdentity);
 
 #if !DEBUG
         if (File.Exists(tuple.FullPath))
@@ -198,7 +190,7 @@ internal sealed class COGGeoTiffSource : IDisposable, IFilePolicySource
         //     LibTiffUtility.FlipImageVertically(tileBuffer1, GridSet.TileWidth, GridSet.TileHeight);
         // }
 
-        using var mapping = _snapshot.Files.Mappings.Acquire(_snapshot.Files.File);
+        using var mapping = MemoryMappedFileCache.Shared.Acquire(_snapshot.File);
         using var accessor = mapping.CreateViewAccessor();
         var byteAccessor = new MemoryMappedViewByteAccessor(accessor);
 
@@ -291,15 +283,5 @@ internal sealed class COGGeoTiffSource : IDisposable, IFilePolicySource
         if (Interlocked.Exchange(ref _disposed, 1) != 0 || _snapshot == null ||
             Interlocked.Decrement(ref _snapshot.References) != 0)
             return;
-        var cache = Utility.GetTiffPath(_snapshot.Files.File, "0", 0, 0);
-        try
-        {
-            var directory = Path.GetDirectoryName(cache.FullPath);
-            if (directory != null && Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
-        }
-        finally
-        {
-            _snapshot.Files.Dispose();
-        }
     }
 }

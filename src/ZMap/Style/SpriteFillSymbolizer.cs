@@ -9,9 +9,8 @@ public class SpriteFillSymbolizer : ResourceFillSymbolizer
     {
         return new SpriteFillSymbolizer
         {
-            MaxZoom = MaxZoom,
-            MinZoom = MinZoom,
-            ZoomUnit = ZoomUnit,
+            GeometryApplicability = GeometryApplicability,
+            VisibleLimit = VisibleLimit,
             Filter = Filter,
             Antialias = Antialias,
             Opacity = Opacity,

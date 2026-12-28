@@ -110,25 +110,13 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
     {
         if (rule.ElseFilter && rule.FilterType != null)
             throw new InvalidOperationException($"SLD rule '{rule.Name}' cannot have both Filter and ElseFilter.");
-        var styleRule = new StyleRule
-        {
-            MinZoom = rule.MinScaleDenominator,
-            MaxZoom = rule.MaxScaleDenominator,
-            ZoomUnit = ZoomUnits.Scale,
-            Id = rule.Name,
-            Name = rule.Name,
-            Description = rule.Description?.Title,
-            ElseRule = rule.ElseFilter,
-            Scope = _ruleScope?.ToString(),
-            LegacyScope = _ruleScope
-        };
-
+        StyleValue<bool?> filter = null;
         if (rule.FilterType != null)
         {
             rule.FilterType.Accept(this, data);
-            if (_stack.Pop() is CSharpExpressionV2 filterExpression)
+            if (_stack.Pop() is CSharpExpression filterExpression)
             {
-                styleRule.Filter = filterExpression as CSharpExpressionV2<bool?>
+                filter = filterExpression as CSharpExpression<bool?>
                     ?? throw new NotSupportedException($"Unsupported filter in SLD rule '{rule.Name}'.");
             }
             else
@@ -153,8 +141,20 @@ public class SldStyleVisitor : IStyleVisitor, IFilterVisitor
             styles.AddRange(generated);
         }
 
-        styleRule.Symbolizers = styles.Cast<Symbolizer>().ToImmutableArray();
-        _rules.Add(styleRule);
+        _rules.Add(new StyleRule
+        {
+            VisibleLimit = new Model.VisibleLimit(
+                Model.VisibleLimitUnits.Scale,
+                rule.MinScaleDenominator == 0 ? null : rule.MinScaleDenominator,
+                rule.MaxScaleDenominator == 0 ? null : rule.MaxScaleDenominator),
+            Id = rule.Name,
+            Name = rule.Name,
+            Description = rule.Description?.Title,
+            ElseRule = rule.ElseFilter,
+            LegacyScope = _ruleScope,
+            Filter = filter,
+            Symbolizers = styles.ToImmutableArray()
+        });
         return null;
     }
 

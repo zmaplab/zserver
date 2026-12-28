@@ -3,7 +3,7 @@ using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap.Style;
-using ZServer.Store;
+using ZMap.Configuration.Stores;
 
 namespace ZServer.Tests;
 

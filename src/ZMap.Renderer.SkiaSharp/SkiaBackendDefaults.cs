@@ -15,14 +15,17 @@ internal static class SkiaBackendDefaults
     };
 
     /// <summary>按 WMS 语义解析背景：透明请求保持透明，否则使用背景色或白色。</summary>
-    /// <param name="viewport">请求视口；空值按透明处理。</param>
+    /// <param name="transparent">请求是否要求透明背景。</param>
+    /// <param name="backgroundColor">原始背景色配置（支持 0xRRGGBB 与 #RRGGBB）。</param>
     /// <returns>画布初始背景色。</returns>
-    internal static SKColor ResolveBackground(Viewport viewport)
+    internal static SKColor ResolveBackground(bool transparent, string backgroundColor)
     {
-        if (viewport == null || viewport.Transparent)
+        if (transparent)
+        {
             return SKColors.Transparent;
+        }
 
-        var value = viewport.BackgroundColor?.Trim();
+        var value = backgroundColor?.Trim();
         if (string.IsNullOrEmpty(value))
             return SKColors.White;
 

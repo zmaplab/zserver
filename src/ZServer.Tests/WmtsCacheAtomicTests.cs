@@ -4,7 +4,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
-using ZServer.Runtime;
+using ZServer.Caching;
 
 namespace ZServer.Tests;
 
@@ -22,7 +22,7 @@ public class WmtsCacheAtomicTests
             var path = Path.Combine(directory, "tile.png");
             await File.WriteAllTextAsync(path, "old");
             using var input = new BlockingStream(fail);
-            var write = RuntimeWmtsRenderService.WriteCacheAsync(path, input, CancellationToken.None);
+            var write = FileTileCache.WriteCacheAsync(path, input, CancellationToken.None);
             await input.Entered.Task;
             Assert.Equal("old", await File.ReadAllTextAsync(path));
             input.Release.SetResult();
@@ -51,7 +51,7 @@ public class WmtsCacheAtomicTests
             await File.WriteAllTextAsync(path, "old");
             using var input = new BlockingStream(false, empty: true);
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                RuntimeWmtsRenderService.WriteCacheAsync(path, input, CancellationToken.None));
+                FileTileCache.WriteCacheAsync(path, input, CancellationToken.None));
             Assert.Equal("old", await File.ReadAllTextAsync(path));
             Assert.Single(Directory.GetFiles(directory));
         }
@@ -75,7 +75,7 @@ public class WmtsCacheAtomicTests
             var path = Path.Combine(directory, "tile.png");
             await File.WriteAllTextAsync(path, "old");
             var input = new BlockingStream(fail);
-            var caching = RuntimeWmtsRenderService.CacheImageAsync(path, input, CancellationToken.None);
+            var caching = FileTileCache.CacheImageAsync(path, input, CancellationToken.None);
             await input.Entered.Task;
             input.Release.SetResult();
             if (fail)

@@ -6,13 +6,14 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using Dapper;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Orleans.Configuration;
 using Orleans.Dashboard;
 using Orleans.Hosting;
-using ZMap;
 using ZMap.Infrastructure;
+using ZServer.Grains.Configuration;
 
 namespace ZServer.Silo;
 
@@ -30,6 +31,10 @@ public static class OrleansExtensions
             EnvironmentVariables.GetValue(context.Configuration, "ClusterDashboard", "Orleans:Dashboard");
 
         siloBuilder.AddMemoryGrainStorageAsDefault();
+        siloBuilder.ConfigureServices(services =>
+        {
+            services.TryAddSingleton<IConfigurationCoordinator, OrleansConfigurationCoordinator>();
+        });
         var logger = Log.CreateLogger("OrleansExtensions");
 
         if ("true".Equals(enableDashboard, StringComparison.OrdinalIgnoreCase))
@@ -41,6 +46,8 @@ public static class OrleansExtensions
         {
             siloBuilder.UseLocalhostClustering(59910, 59911, null, "zserver", "zserver");
             siloBuilder.UseInMemoryReminderService();
+            siloBuilder.AddMemoryGrainStorage("ConfigurationStorage",
+                new Action<MemoryGrainStorageOptions>(_ => { }));
 
             logger.LogInformation(
                 $"Standalone: true, API: {EnvironmentVariables.Port}, Dashboard: {enableDashboard}");
@@ -97,13 +104,13 @@ public static class OrleansExtensions
             options.ConnectionString = connectString;
             options.Invariant = invariant;
         });
-        // comments by lewis at 20230923
-        // 如 WMTS 的 tile, 不需要保持状态
-        // siloBuilder.AddAdoNetGrainStorageAsDefault(options =>
-        // {
-        //     options.ConnectionString = connectString;
-        //     options.Invariant = invariant;
-        // });
+        // 仅 ConfigurationGrain 持久化配置版本、内容与管理权租约；瓦片等其它 Grain 继续无状态运行。
+        siloBuilder.AddAdoNetGrainStorage("ConfigurationStorage",
+            new Action<AdoNetGrainStorageOptions>(options =>
+            {
+                options.ConnectionString = connectString;
+                options.Invariant = invariant;
+            }));
         siloBuilder.Configure<SiloOptions>(options => options.SiloName = siloName)
             .Configure<ClusterOptions>(options =>
             {

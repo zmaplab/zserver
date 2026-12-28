@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using ZServer.Store;
+using ZMap.Configuration.Stores;
 
 namespace ZServer.Tests;
 
@@ -14,7 +14,7 @@ public class GridSetStoreTests
     public async Task LoadFromJson()
     {
         var json = JsonConvert.DeserializeObject(await File.ReadAllTextAsync("layers.json")) as JObject;
-        var gridSetStore = new GridSetStore();
-        await gridSetStore.RefreshAsync(new List<JObject> { json });
+        var gridSets = GridSetStore.Build(new List<JObject> { json });
+        Assert.NotEmpty(gridSets);
     }
 }

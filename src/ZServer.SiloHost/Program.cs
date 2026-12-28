@@ -1,37 +1,21 @@
 ﻿using System.IO;
-using System.Net.Http;
 using Microsoft.Extensions.Hosting;
-using System.Text;
 using System.Threading.Tasks;
 using System.Runtime.CompilerServices;
-using Dapper;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using NetTopologySuite;
-using NetTopologySuite.Geometries;
-using NetTopologySuite.Geometries.Implementation;
+using Microsoft.Extensions.Logging;
 using RemoteConfiguration.Json.Aliyun;
 using Serilog;
-using ZMap;
-using ZMap.DynamicCompiler;
-using ZMap.Infrastructure;
 using ZMap.Permission;
-using ZMap.Source;
-using ZMap.Source.CloudOptimizedGeoTIFF;
-using ZMap.Source.Postgre;
-using ZMap.Source.ShapeFile;
-using ZMap.Source.Providers;
-using ZMap.Renderer.SkiaSharp.Utilities;
 using ZServer.Grains.Permission;
+using ZServer.Hosting;
 using ZServer.Permission;
 using ZServer.Silo;
-using ZServer.Model;
-using ZServer.Runtime;
-using ZServer.Secrets;
-using ZServer.Store;
 using Log = Serilog.Log;
 
 [assembly: InternalsVisibleTo("ZServer.Tests")]
+[assembly: InternalsVisibleTo("ZServer.Host.Tests")]
 
 namespace ZServer.SiloHost;
 
@@ -39,23 +23,13 @@ public static class Program
 {
     private static IConfiguration _configuration;
 
-    public static Task Main(string[] args)
+    public static async Task Main(string[] args)
     {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        NtsGeometryServices.Instance = new NtsGeometryServices(
-            CoordinateArraySequenceFactory.Instance,
-            PrecisionModel.Floating.Value,
-            4490, GeometryOverlay.Legacy, new CoordinateEqualityComparer());
-        FontUtility.Load();
-        CSharpDynamicCompiler.Load<NatashaDynamicCompiler>();
-        DefaultTypeMap.MatchNamesWithUnderscores = true;
-
-        if (!Directory.Exists("cache"))
-        {
-            Directory.CreateDirectory("cache");
-        }
-
-        return CreateHostBuilder(args).RunConsoleAsync();
+        ZServerHostingExtensions.InitializeRuntime();
+        using var host = CreateHostBuilder(args).UseConsoleLifetime().Build();
+        ZServerHostingExtensions.InitializeLogging(
+            host.Services.GetRequiredService<ILoggerFactory>());
+        await host.RunAsync();
     }
 
     /// <summary>构建独立 silo 主机，加载配置并注册快照和协议服务。</summary>
@@ -109,30 +83,8 @@ public static class Program
             })
             .ConfigureServices((context, services) =>
             {
-                services.AddZServer(context.Configuration);
+                services.AddZServerRuntime(context.Configuration);
                 services.AddHttpClient();
-                services.AddSingleton<ISecretResolver, EnvironmentSecretResolver>();
-                services.AddSingleton<RuntimeSnapshots>(provider =>
-                    new RuntimeSnapshots(async (configurations, version, sldFiles, cancellationToken) =>
-                    {
-                        var modelStore = new ConfigurationModelStore(
-                            [new PostgreSourceProvider(), new ShapeFileSourceProvider(),
-                                new CogSourceProvider(), new WmtsSourceProvider()],
-                            provider.GetRequiredService<ISecretResolver>(),
-                            provider.GetRequiredService<IHttpClientFactory>());
-                        var model = await modelStore.BuildAsync(configurations, cancellationToken, sldFiles);
-                        try
-                        {
-                            var gridSets = new GridSetStore();
-                            await gridSets.RefreshAsync(configurations);
-                            return new RuntimeSnapshotBuilder().Build(model, version, gridSets);
-                        }
-                        catch
-                        {
-                            ResourceDisposal.DisposeSafely(model.Sources);
-                            throw;
-                        }
-                    }));
                 services.Configure<PermissionOptions>(context.Configuration);
                 services.AddSingleton<ICallerIdentityAccessor, OrleansCallerIdentityAccessor>();
                 services.AddSingleton<IPermissionService, PermissionService>();

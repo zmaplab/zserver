@@ -3,6 +3,8 @@
     <Import Project="../../package.props" />
     <Import Project="../../version.props" />
     <ItemGroup>
+        <PackageReference Include="MessagePack" Version="4.1.2" />
+        <PackageReference Include="MessagePack.LZ4" Version="4.1.2" />
         <PackageReference Include="NetTopologySuite.IO.ShapeFile" Version="2.1.0" />
     </ItemGroup>
     <ItemGroup>

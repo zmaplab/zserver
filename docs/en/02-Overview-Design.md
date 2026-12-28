@@ -1,6 +1,6 @@
 # Overview Design
 
-> This document describes the legacy architecture. See the [V2 migration guide](../V2升级与运维指南.md) for the current architecture and upgrade requirements.
+> This document describes the legacy architecture. See the [V2 migration guide](../../v2/v2升级与运维指南.md) for the current architecture and upgrade requirements.
 
 **Project**: ZServer - Distributed Map Tile Server
 **Author**: Lewis Zou
@@ -70,14 +70,13 @@ ZServer follows a layered architecture pattern combined with the Orleans Actor m
 
 ## 2. Module Breakdown
 
-The ZServer solution consists of 16 projects in the `ZServer.sln`:
+The ZServer solution consists of 22 projects in the `ZServer.sln`:
 
 | # | Project | Description | Dependencies |
 |---|---------|-------------|--------------|
 | 1 | **ZMap** | Core mapping engine: Map/Layer definitions, OGC protocol logic, style system, rendering pipeline abstractions, spatial indexing, feature model | NetTopologySuite, ProjNET |
 | 2 | **ZMap.Renderer.SkiaSharp** | SkiaSharp implementation of the rendering pipeline (17 classes) | ZMap, SkiaSharp |
 | 3 | **ZMap.TileGrid** | Tile grid mathematics: GridSets, coordinate reference system transforms | ProjNET |
-| 4 | **ZMap.SLD** | Styled Layer Descriptor XML parsing and style generation | ZMap |
 | 5 | **ZMap.DynamicCompiler** | Natasha-based C# runtime compilation for CQL filter expressions | ZMap |
 | 6 | **ZMap.Source.Postgre** | PostgreSQL/PostGIS vector data source implementation | ZMap, Npgsql |
 | 7 | **ZMap.Source.ShapeFile** | ShapeFile vector data source implementation | ZMap, GDAL |
@@ -89,7 +88,12 @@ The ZServer solution consists of 16 projects in the `ZServer.sln`:
 | 13 | **ZServer.Grains** | Orleans grain implementations: WMSGrain, WMTSGrain, XyzGrain | ZServer.Interfaces, ZMap |
 | 14 | **ZServer.Silo** | Orleans silo configuration and extension methods | Orleans |
 | 15 | **ZServer.SiloHost** | Standalone silo host entry point | ZServer.Silo |
-| 16 | **ZServer.Tests** | xUnit test suite (50+ test files) | All projects |
+| 16 | **ZServer.Tests** | xUnit unit test suite | ZMap, ZServer |
+| 21 | **ZServer.Host.Tests** | xUnit API/SiloHost integration test suite | ZServer.API, ZServer.SiloHost, ZServer.Hosting |
+| 22 | **ZMap.Engine** | Reusable runtime snapshots, layer selection, spatial feature queries, rendering orchestration and capability builders | ZMap, ZMap.Configuration, ZMap.TileGrid |
+| 24 | **ZMap.Configuration** | Reusable configuration parsing, legacy migration, source catalog and style/layer/grid builders | ZMap |
+| 25 | **ZMap.Source.Wmts** | Remote WMTS source provider, capability grid parser and source-private cache | ZMap |
+| 23 | **ZServer.Hosting** | Shared API/Silo composition, source providers and renderer registration | ZServer, ZMap.Renderer.SkiaSharp, ZMap.Source.* |
 
 **Supporting Projects:**
 
@@ -194,6 +198,13 @@ Client ──→ GET /xyz/{layers}?x={x}&y={y}&z={z}
 
 ### 3.4 Cluster Mode vs Standalone Mode
 
+WMS execution mode is selected by the API composition root through `IMapRequestExecutor`
+(`LocalMapRequestExecutor` for in-process runtime services or `OrleansMapRequestExecutor` for `IWMSGrain`,
+controlled by `WmsCluster`). WMTS/XYZ have no local-direct execution path: even in standalone mode or when
+API and Silo share a process, tile requests go through `TileDispatcher` to Orleans grains. `WMTSGrain` is the
+concurrency-control boundary for a tile routing key, serializing same-tile cache fill to avoid duplicate renders
+and cache stampedes and to keep standalone and cluster scheduling semantics identical.
+
 **Standalone Mode** (default for development):
 ```
 ┌──────────────────────────────────┐
@@ -278,7 +289,6 @@ ZServer.API
 
 ZMap
     ├── ZMap.TileGrid (tile math, CRS transforms)
-    ├── ZMap.SLD (SLD parsing)
     ├── ZMap.DynamicCompiler (CQL runtime compilation)
     └── ZMap.Source.Postgre / ShapeFile / GDAL / COG (data sources)
 

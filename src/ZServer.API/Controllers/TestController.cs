@@ -27,9 +27,10 @@ public class TestController : ControllerBase
             return;
         }
 
+        var bytes = await stream.ToArrayAsync();
         HttpContext.Response.ContentType = "application/xml";
-        HttpContext.Response.ContentLength = stream.Length;
-        await HttpContext.Response.BodyWriter.WriteAsync(await stream.ToArrayAsync());
+        HttpContext.Response.ContentLength = bytes.Length;
+        await HttpContext.Response.BodyWriter.WriteAsync(bytes);
         await HttpContext.Response.BodyWriter.FlushAsync();
     }
 }

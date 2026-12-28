@@ -6,13 +6,12 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using ZMap.Rendering;
-using ZMap.Renderer.SkiaSharp;
-using ZServer.Rendering;
+using ZMap.Engine.Rendering;
 using ZServer.Runtime;
 using ZServer.Store;
 
 [assembly: InternalsVisibleTo("ZServer.Tests")]
+[assembly: InternalsVisibleTo("ZServer.Host.Tests")]
 
 namespace ZServer;
 
@@ -63,11 +62,9 @@ public static class ServiceCollectionExtensions
             }
         }
 
-        // 生产配置刷新使用 RuntimeSnapshots；旧快照仅由兼容调用方显式注册。
+        // 生产配置刷新通过 IRuntimeSnapshotFactory 构建候选，并由 IRuntimeSnapshotManager 原子发布。
         serviceCollection.TryAddSingleton<RefreshConfigService>();
         serviceCollection.AddHostedService(provider => provider.GetRequiredService<RefreshConfigService>());
-        serviceCollection.AddHostedService<PreloadService>();
-        serviceCollection.TryAddScoped<IImageRenderBackend, SkiaImageRenderBackend>();
         serviceCollection.TryAddScoped<RenderService>();
         serviceCollection.TryAddScoped<RuntimeWmsRenderService>();
         serviceCollection.TryAddScoped<RuntimeWmsFeatureInfoService>();

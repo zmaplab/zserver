@@ -3,38 +3,18 @@
     <Import Project="../../package.props"/>
     <Import Project="../../version.props"/>
     <ItemGroup>
-        <PackageReference Include="MessagePack" Version="3.1.12" />
-        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="11.0.0" />
-        <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.0" />
+        <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />
         <PackageReference Include="NetTopologySuite" Version="2.6.0" />
         <PackageReference Include="NetTopologySuite.Features" Version="2.2.0" />
         <PackageReference Include="ProjNET" Version="2.1.0" />
-        <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="11.0.0" />
-<!--        <PackageReference Include="System.Net.Http" Version="4.3.4" />-->
-<!--        <PackageReference Include="System.Text.Json" Version="9.0.10" />-->
-        <PackageReference Include="Dapper" Version="2.1.100" />
-        <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-        <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
-        <PackageReference Include="MongoDB.Bson" Version="3.14.1" />
+        <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="11.0.1" />
     </ItemGroup>
     <ItemGroup>
         <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
             <_Parameter1>ZServer.Tests</_Parameter1>
         </AssemblyAttribute>
         <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-            <_Parameter1>ZServer</_Parameter1>
-        </AssemblyAttribute>
-        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-            <_Parameter1>ZMap.Source.Postgre</_Parameter1>
-        </AssemblyAttribute>
-        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-            <_Parameter1>ZMap.Source.ShapeFile</_Parameter1>
-        </AssemblyAttribute>
-        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-            <_Parameter1>ZMap.Source.CloudOptimizedGeoTIFF</_Parameter1>
-        </AssemblyAttribute>
-        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-            <_Parameter1>ZMap.Source.GDAL</_Parameter1>
+            <_Parameter1>ZServer.Host.Tests</_Parameter1>
         </AssemblyAttribute>
     </ItemGroup>
     <ItemGroup>

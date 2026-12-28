@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using ZMap.Source;
+using ZMap.Source.Wmts;
 
 namespace ZServer.Tests;
 
@@ -33,7 +34,7 @@ public class RemoteWmtsResourceTests
             Name = "unit-test",
             AllowedEndpoints = ["https://unit.test/"]
         };
-        source.HttpClientFactory = new TestHttpClientFactory(client);
+        source.RemoteClient = new TestHttpClientFactory(client);
 
         await Assert.ThrowsAsync<ArgumentException>(() => source.LoadAsync());
 
@@ -88,7 +89,7 @@ public class RemoteWmtsResourceTests
         {
             Name = "unit-test",
             AllowedEndpoints = ["https://unit.test/"],
-            HttpClientFactory = new TestHttpClientFactory(client)
+            RemoteClient = new TestHttpClientFactory(client)
         };
         typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
             .SetValue(source, Path.Combine(Path.GetTempPath(), "zserver-cancel-" + Guid.NewGuid().ToString("N")));
@@ -110,7 +111,7 @@ public class RemoteWmtsResourceTests
         {
             Name = "unit-test",
             AllowedEndpoints = ["https://unit.test/"],
-            HttpClientFactory = new TestHttpClientFactory(client)
+            RemoteClient = new TestHttpClientFactory(client)
         };
         typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
             .SetValue(source, folder);
@@ -130,7 +131,7 @@ public class RemoteWmtsResourceTests
         using var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}")
         {
             Name = "unit-test", AllowedEndpoints = ["https://unit.test/"],
-            HttpClientFactory = new TestHttpClientFactory(client)
+            RemoteClient = new TestHttpClientFactory(client)
         };
         typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
             .SetValue(source, folder);
@@ -153,7 +154,7 @@ public class RemoteWmtsResourceTests
         using var source = new RemoteWmtsSource("https://unit.test/{0}/{1}/{2}")
         {
             Name = "unit-test", AllowedEndpoints = ["https://unit.test/"],
-            HttpClientFactory = new TestHttpClientFactory(client)
+            RemoteClient = new TestHttpClientFactory(client)
         };
         typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
             .SetValue(source, folder);
@@ -175,7 +176,7 @@ public class RemoteWmtsResourceTests
         {
             Name = "unit-test",
             AllowedEndpoints = ["https://unit.test/"],
-            HttpClientFactory = new TestHttpClientFactory(client)
+            RemoteClient = new TestHttpClientFactory(client)
         };
         typeof(RemoteWmtsSource).GetField("_cacheFolder", BindingFlags.Instance | BindingFlags.NonPublic)
             .SetValue(source, folder);
@@ -219,11 +220,17 @@ public class RemoteWmtsResourceTests
         }
     }
 
-    private sealed class TestHttpClientFactory(HttpClient client) : IHttpClientFactory
+    private sealed class TestHttpClientFactory(HttpClient client) : IHttpClientFactory, ISourceRemoteClient
     {
         public HttpClient CreateClient(string name)
         {
             return client;
+        }
+
+        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            HttpCompletionOption completionOption, CancellationToken cancellationToken)
+        {
+            return client.SendAsync(request, completionOption, cancellationToken);
         }
     }
 

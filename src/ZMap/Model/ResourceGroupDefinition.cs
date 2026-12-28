@@ -19,11 +19,10 @@ public sealed record ResourceGroupDefinition
     /// </summary>
     public string Name { get; init; }
 
-    /// <summary>是否使用旧配置中的资源标识进行权限检查。</summary>
-    public bool UsesLegacyAuthorizationId { get; init; }
-
-    /// <summary>旧配置显式指定的权限资源标识；为空时使用图层名称。</summary>
-    public string LegacyAuthorizationId { get; init; }
+    /// <summary>
+    /// V2 资源组独立授权身份；为空时使用资源组定义 ID。
+    /// </summary>
+    public string AuthorizationResourceId { get; init; }
 
     /// <summary>
     /// 资源分组描述；可为空。

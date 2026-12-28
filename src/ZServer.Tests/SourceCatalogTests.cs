@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -8,12 +7,11 @@ using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap;
+using ZMap.Engine.Runtime;
 using ZMap.Model;
 using ZMap.Source;
-using ZServer.Secrets;
-using ZServer.Store;
-using ZServer.Model;
-using ZServer.Runtime;
+using ZMap.Configuration;
+using ZMap.Configuration.Stores;
 
 namespace ZServer.Tests;
 
@@ -74,7 +72,7 @@ public class SourceCatalogTests
     public async Task FailedBatchDiscoveryRetainsRuntimeSnapshot()
     {
         var providers = new List<BatchFakeProvider>();
-        using var snapshots = new RuntimeSnapshots(async (documents, version, cancellationToken) =>
+        using var snapshots = new TestRuntimeSnapshots(async (documents, version, cancellationToken) =>
         {
             var provider = new BatchFakeProvider { FailureIndex = version == 1 ? -1 : 1 };
             providers.Add(provider);
@@ -116,7 +114,7 @@ public class SourceCatalogTests
     public async Task InFlightRuntimeQueryUsesOriginalSource()
     {
         var providers = new List<BatchFakeProvider>();
-        using var snapshots = new RuntimeSnapshots(async (documents, version, cancellationToken) =>
+        using var snapshots = new TestRuntimeSnapshots(async (documents, version, cancellationToken) =>
         {
             var provider = new BatchFakeProvider();
             providers.Add(provider);
@@ -166,15 +164,15 @@ public class SourceCatalogTests
         var group = lease.Snapshot.Groups["composite"];
         Assert.Equal("owner", group.ResourceGroup.Name);
         Assert.Collection(group.Layers,
-            layer => { Assert.Equal("foreign", layer.Name); Assert.Equal("other", layer.ResourceGroup.Name); Assert.Equal("other-id", layer.AuthorizationResourceId); },
-            layer => { Assert.Equal("foreign", layer.Name); Assert.Equal("other", layer.ResourceGroup.Name); Assert.Equal("other-id", layer.AuthorizationResourceId); },
+            layer => { Assert.Equal("foreign", layer.Name); Assert.Equal("other", layer.ResourceGroup.Name); Assert.Equal("foreign", layer.AuthorizationResourceId); Assert.Equal("other", layer.ResourceGroupAuthorizationResourceId); },
+            layer => { Assert.Equal("foreign", layer.Name); Assert.Equal("other", layer.ResourceGroup.Name); Assert.Equal("foreign", layer.AuthorizationResourceId); Assert.Equal("other", layer.ResourceGroupAuthorizationResourceId); },
             layer => { Assert.Equal("free", layer.Name); Assert.Null(layer.ResourceGroup); Assert.Equal("free", layer.AuthorizationResourceId); },
-            layer => { Assert.Equal("local", layer.Name); Assert.Equal("owner", layer.ResourceGroup.Name); Assert.Equal("owner-id", layer.AuthorizationResourceId); });
+            layer => { Assert.Equal("local", layer.Name); Assert.Equal("owner", layer.ResourceGroup.Name); Assert.Equal("local", layer.AuthorizationResourceId); Assert.Equal("owner", layer.ResourceGroupAuthorizationResourceId); });
     }
 
-    /// <summary>授权使用旧资源组标识；无组或无标识时使用图层名称。</summary>
+    /// <summary>图层授权使用自身标识，不以所属资源组标识替代。</summary>
     [Fact]
-    public async Task RuntimeAuthorizationUsesLegacyResourceIdentifiers()
+    public async Task RuntimeAuthorizationUsesLayerIdentifiers()
     {
         using var snapshots = CreateGroupSnapshots(new List<BatchFakeProvider>());
         var configuration = LegacyGroupConfiguration();
@@ -186,13 +184,13 @@ public class SourceCatalogTests
         var query = new RuntimeLayerQueryService(lease.Snapshot, (kind, id) =>
         {
             checkedIds.Add(id);
-            return Task.FromResult(id is "other-id" or "free" or "plain");
+            return Task.FromResult(id is "other" or "foreign" or "free" or "idless" or "plain" or "owner");
         });
         var result = await query.SelectAsync(["other:foreign", "free", "idless:plain"], ServiceType.WMS);
         Assert.Equal(3, result.Selections.Length);
-        Assert.Equal(["other-id", "free", "plain"], checkedIds);
+        Assert.Equal(["other", "foreign", "free", "idless", "plain"], checkedIds);
         await Assert.ThrowsAsync<RuntimeSelectionException>(() => query.SelectAsync(["owner:local"], ServiceType.WMS));
-        Assert.Equal("owner-id", checkedIds[^1]);
+        Assert.Equal("local", checkedIds[^1]);
     }
 
     /// <summary>旧版错误成员引用按组字段报错，释放候选并保留健康快照。</summary>
@@ -239,9 +237,9 @@ public class SourceCatalogTests
         Assert.Equal(1, providers[1].DisposeCount);
     }
 
-    private static RuntimeSnapshots CreateGroupSnapshots(List<BatchFakeProvider> providers)
+    private static TestRuntimeSnapshots CreateGroupSnapshots(List<BatchFakeProvider> providers)
     {
-        return new RuntimeSnapshots(async (documents, version, cancellationToken) =>
+        return new TestRuntimeSnapshots(async (documents, version, cancellationToken) =>
         {
             var provider = new BatchFakeProvider();
             providers.Add(provider);
@@ -472,6 +470,29 @@ public class SourceCatalogTests
         Assert.Equal("connectionProfiles.db1.port", exception.Path);
     }
 
+    /// <summary>新增 Provider 可按稳定标识或已注册 Provider 类型名解析，无需修改配置解析器。</summary>
+    [Fact]
+    public async Task NewProviderResolvesByIdOrRegisteredProviderTypeName()
+    {
+        using var provider = new GeopackageProvider();
+        var typeName = typeof(GeopackageProvider).AssemblyQualifiedName!
+            .Replace("\\", "\\\\").Replace("\"", "\\\"");
+        var configuration = Parse($$"""
+            {
+              "sourceSecurity": { "allowedFileRoots": [ "/" ] },
+              "sources": {
+                "byId": { "provider": "geopackage", "file": "/tmp/map.gpkg" },
+                "byType": { "provider": "{{typeName}}", "file": "/tmp/map.gpkg" }
+              }
+            }
+            """);
+        using var catalog = await CreateStore(provider).BuildAsync([configuration]);
+
+        Assert.Same(provider, catalog.GetProvider("byId"));
+        Assert.Same(provider, catalog.GetProvider("byType"));
+        Assert.Equal(SourceStorageKind.File, provider.StorageKind);
+    }
+
     /// <summary>文件根目录必须是绝对路径。</summary>
     [Fact]
     public async Task RejectsRelativeFileRoot()
@@ -618,6 +639,25 @@ public class SourceCatalogTests
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult<ISourceReader>(new FakeReader(info));
         }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class GeopackageProvider : ISourceProvider, IDisposable
+    {
+        public string ProviderId => "geopackage";
+        public SourceDataKind DataKind => SourceDataKind.Vector;
+        public SourceStorageKind StorageKind => SourceStorageKind.File;
+
+        public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new SourceInfo { Srid = 4326, Format = "geopackage", Fields = [] });
+
+        public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info,
+            SourceOpenContext context, CancellationToken cancellationToken) =>
+            Task.FromResult<ISourceReader>(new FakeReader(info));
 
         public void Dispose()
         {

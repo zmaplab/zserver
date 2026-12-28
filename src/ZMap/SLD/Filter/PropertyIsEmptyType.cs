@@ -13,9 +13,9 @@ public class PropertyIsEmptyType : ComparisonOpsType
     {
         visitor.VisitObject(PropertyName, extraData);
 
-        var expression = (CSharpExpressionV2)visitor.Pop();
+        var expression = (CSharpExpression)visitor.Pop();
 
-        visitor.Push(CSharpExpressionV2.Create<bool>($"string.IsNullOrWhiteSpace({expression.FuncName}(feature)?.ToString())"));
+        visitor.Push(CSharpExpression.Create<bool>($"string.IsNullOrWhiteSpace({expression.FuncName}(feature)?.ToString())"));
 
         return null;
     }

@@ -7,6 +7,7 @@ using Xunit;
 using ZMap;
 using ZMap.Infrastructure;
 using ZMap.Renderer.SkiaSharp;
+using ZMap.Source;
 using ZMap.Style;
 
 namespace ZServer.Tests;
@@ -21,9 +22,9 @@ public class SymbolImageCacheTests
         var path = Path.Combine(Path.GetTempPath(), $"zserver-symbol-{Guid.NewGuid():N}.png");
         try
         {
-            var uri = new CSharpExpressionV2<string>(_ => new Uri(path).AbsoluteUri);
-            var size = new CSharpExpressionV2<int?>(_ => 16);
-            var renderer = new SymbolRenderer(new MarkerSymbolizer { Uri = uri, Size = size });
+            var uri = new CSharpExpression<string>(_ => new Uri(path).AbsoluteUri);
+            var size = new CSharpExpression<int?>(_ => 16);
+            using var renderer = new SymbolRenderer(new MarkerSymbolizer { Uri = uri, Size = size });
 
             Assert.Throws<InvalidOperationException>(() => Draw(renderer));
             File.WriteAllText(path, "invalid image");
@@ -44,6 +45,81 @@ public class SymbolImageCacheTests
         finally
         {
             File.Delete(path);
+        }
+    }
+
+    /// <summary>图案/图标使用进程全局缓存，后续请求重建渲染器时无需再次解码文件。</summary>
+    [Fact]
+    public void SymbolImageCacheIsSharedAcrossRenderers()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"zserver-symbol-shared-{Guid.NewGuid():N}.png");
+        try
+        {
+            using (var image = new SKBitmap(2, 2))
+            using (var canvas = new SKCanvas(image))
+            using (var stream = File.Create(path))
+            {
+                canvas.Clear(SKColors.Blue);
+                using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                data.SaveTo(stream);
+            }
+
+            var uri = new Uri(path).AbsoluteUri;
+            using (var first = new SymbolRenderer(new MarkerSymbolizer
+                   {
+                       Uri = StyleValueFactory.Constant<string>(uri),
+                       Size = StyleValueFactory.Constant<int?>(16)
+                   }))
+            {
+                Assert.Equal(SKColors.Blue, Draw(first));
+            }
+
+            // 文件损坏后，新渲染器仍应从全局缓存命中已解码图片。
+            File.WriteAllText(path, "invalid after caching");
+            using var second = new SymbolRenderer(new MarkerSymbolizer
+            {
+                Uri = StyleValueFactory.Constant<string>(uri),
+                Size = StyleValueFactory.Constant<int?>(16)
+            });
+            Assert.Equal(SKColors.Blue, Draw(second));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>配置的资源根目录限制在请求绘制时拒绝越界文件。</summary>
+    [Fact]
+    public void ResourceRootRejectsOutsideFile()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"zserver-resource-root-{Guid.NewGuid():N}");
+        var outside = Path.Combine(Path.GetTempPath(), $"zserver-resource-outside-{Guid.NewGuid():N}.png");
+        Directory.CreateDirectory(root);
+        try
+        {
+            using (var image = new SKBitmap(2, 2))
+            using (var canvas = new SKCanvas(image))
+            using (var stream = File.Create(outside))
+            {
+                canvas.Clear(SKColors.Red);
+                using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                data.SaveTo(stream);
+            }
+
+            using var renderer = new SymbolRenderer(
+                new MarkerSymbolizer
+                {
+                    Uri = StyleValueFactory.Constant(new Uri(outside).AbsoluteUri),
+                    Size = StyleValueFactory.Constant<int?>(16)
+                },
+                new SourceFilePolicy([root]));
+            Assert.Throws<ArgumentException>(() => Draw(renderer));
+        }
+        finally
+        {
+            File.Delete(outside);
+            Directory.Delete(root, true);
         }
     }
 

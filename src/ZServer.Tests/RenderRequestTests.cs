@@ -1,31 +1,23 @@
 using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.IO;
-using System.Linq;
 using System.Net.Http;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
-using ProjNet.CoordinateSystems;
 using SkiaSharp;
 using Xunit;
 using ZMap;
-using ZMap.Infrastructure;
-using ZMap.Ogc;
+using ZMap.Engine.Rendering;
+using ZMap.Engine.Runtime;
 using ZMap.Rendering;
 using ZMap.Model;
 using ZMap.Renderer.SkiaSharp;
 using ZMap.Runtime;
 using ZMap.Source;
 using ZMap.Style;
-using ZMap.TileGrid;
-using ZServer.Grains.WMS;
-using ZServer.Rendering;
-using ZServer.Runtime;
-using ZServer.Store;
+using ZMap.Configuration.Stores;
+using ZServer.Caching;
 
 namespace ZServer.Tests;
 
@@ -73,7 +65,7 @@ public class RenderRequestTests
             try
             {
                 using var graphics = backend.CreateTarget(new RenderTargetDescriptor(
-                    4, 4, new ModelExtent(0, 0, 4, 4), 4326, format, false, "#ff0000", 1));
+                    4, 4, new ModelExtent(0, 0, 4, 4), false, "#ff0000"));
                 using var stream = graphics.Encode(format, false, CancellationToken.None);
                 Assert.True(stream.Length > 0, format);
             }
@@ -120,7 +112,7 @@ public class RenderRequestTests
     public void SkiaEncodeHonorsCancellation()
     {
         using var graphics = new SkiaImageRenderBackend().CreateTarget(new RenderTargetDescriptor(
-            8, 8, new ModelExtent(0, 0, 1, 1), 4326, "image/png", true, null, 1));
+            8, 8, new ModelExtent(0, 0, 1, 1), true, null));
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
@@ -139,7 +131,7 @@ public class RenderRequestTests
         {
             using var stream = new BlockingReadStream();
             using var cancellation = new CancellationTokenSource();
-            var pending = RuntimeWmtsRenderService.WriteCacheAsync(path, stream, cancellation.Token);
+            var pending = FileTileCache.WriteCacheAsync(path, stream, cancellation.Token);
             await stream.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             cancellation.Cancel();
 
@@ -164,7 +156,7 @@ public class RenderRequestTests
     {
         var viewport = new Viewport
         {
-            Extent = Bounds, Width = 32, Height = 32, Transparent = transparent, BackgroundColor = "0x112233"
+            Extent = Bounds, Width = 32, Height = 32
         };
         var zoom = new Zoom(1, ZoomUnits.Scale);
         var binding = new LayerDataBinding { SourceId = "raster" };
@@ -181,8 +173,7 @@ public class RenderRequestTests
         var layer = new RuntimeLayer(definition, null, binding, [sheet], sheet, sourceDefinition,
             SourceOpenContext.ForFiles(), info, provider);
         var request = new RenderRequest([new RuntimeLayerSelection(layer, sheet, null, 0)], 1, viewport,
-            4326, zoom, "image/png", transparent, "0x112233", 1, ImmutableDictionary<string, object>.Empty,
-            CancellationToken.None);
+            4326, zoom, "image/png", transparent, "0x112233", CancellationToken.None);
         var renderer = new RenderService(new SkiaImageRenderBackend());
         await using var runtimeOutput = await renderer.RenderAsync(request);
         using var runtime = SKBitmap.Decode(runtimeOutput);

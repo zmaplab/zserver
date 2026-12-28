@@ -18,10 +18,9 @@ public static class RenderLimits
     /// <summary>判断请求的尺寸是否在允许范围内。</summary>
     /// <param name="width">图像宽度。</param>
     /// <param name="height">图像高度。</param>
-    /// <returns>宽高均为正数且像素总数不超过上限时为 true。</returns>
+    /// <returns>宽高均为正数且不超过单边上限时为 true；此时像素总数也不超过由单边上限推导的 <see cref="MaxPixels"/>。</returns>
     public static bool IsValidSize(int width, int height)
-        => width > 0 && height > 0 && width <= MaxWidth && height <= MaxHeight &&
-           (long)width * height <= MaxPixels;
+        => width > 0 && height > 0 && width <= MaxWidth && height <= MaxHeight;
 
     /// <summary>渲染尺寸非法时抛出明确的参数异常。</summary>
     /// <param name="width">图像宽度。</param>

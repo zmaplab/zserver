@@ -58,6 +58,11 @@ public sealed record DatabaseSourceDefinition : SourceDefinition
     /// 显式源 SRID；为 null 表示由 Provider 发现，非 null 时必须大于零且与发现结果一致。
     /// </summary>
     public int? SourceSrid { get; init; }
+
+    /// <summary>
+    /// 空间范围相交判定算子；仅支持 <c>&amp;&amp;</c> 与 <c>ST_Intersects</c>，默认 <c>&amp;&amp;</c>。
+    /// </summary>
+    public string OverlapOperator { get; init; } = "&&";
 }
 
 /// <summary>
@@ -86,7 +91,7 @@ public sealed record FileSourceDefinition : SourceDefinition
     public string Encoding { get; init; }
 
     /// <summary>
-    /// 显式源 SRID；为 null 表示由 Provider 发现，非 null 时必须大于零且与发现结果一致。
+    /// 显式源 SRID；为 null 表示由 Provider 发现，非 null 时必须大于零且优先覆盖文件元数据推断结果。
     /// </summary>
     public int? SourceSrid { get; init; }
 }

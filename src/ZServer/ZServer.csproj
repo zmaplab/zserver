@@ -3,12 +3,12 @@
     <Import Project="../../package.props" />
     <Import Project="../../version.props" />
     <ItemGroup>
-<!--        <PackageReference Include="EPPlus" Version="4.5.3.3" />-->
-        <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.0" />
-        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.0" />
-        <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="11.0.0" />
+        <PackageReference Include="Dapper" Version="2.1.100" />
+        <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="11.0.1" />
+        <PackageReference Include="MongoDB.Bson" Version="3.14.2" />
         <PackageReference Include="NetTopologySuite.Features" Version="2.2.0" />
-        <PackageReference Include="murmurhash" Version="1.0.3" />
+        <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     </ItemGroup>
 
     <ItemGroup>
@@ -18,8 +18,8 @@
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="..\ZMap.Renderer.SkiaSharp\ZMap.Renderer.SkiaSharp.csproj" />
-        <ProjectReference Include="..\ZMap.Source.ShapeFile\ZMap.Source.ShapeFile.csproj" />
+        <ProjectReference Include="..\ZMap.Engine\ZMap.Engine.csproj" />
         <ProjectReference Include="..\ZMap\ZMap.csproj" />
+        <ProjectReference Include="..\ZMap.Configuration\ZMap.Configuration.csproj" />
     </ItemGroup>
 </Project>

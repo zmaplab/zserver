@@ -3,7 +3,7 @@ using System.Collections.Immutable;
 namespace ZMap.Style;
 
 /// <summary>
-/// V2 不可变样式表，保存有序规则并按 Scope 计算 Else 规则。
+/// V2 样式表，保存有序规则；仅对 SLD 导入规则保留内部 Else 作用域。
 /// </summary>
 public sealed class StyleSheet
 {
@@ -36,7 +36,7 @@ public sealed class StyleSheet
     public ImmutableArray<StyleRule> Rules { get; }
 
     /// <summary>
-    /// 按顺序返回普通命中规则，并为未命中的 Scope 补充 Else 规则。
+    /// 按顺序返回命中的规则；SLD 导入规则按内部作用域兼容 ElseFilter。
     /// </summary>
     /// <param name="context">当前表达式上下文；不得为 null。</param>
     /// <param name="zoom">当前缩放值。</param>
@@ -45,19 +45,31 @@ public sealed class StyleSheet
     {
         ArgumentNullException.ThrowIfNull(context);
         var matched = new HashSet<StyleRule>();
-        var scopes = new HashSet<object>();
+        var legacyScopes = new HashSet<object>();
+        var ordinaryMatched = false;
 
         foreach (var rule in Rules)
         {
-            if (rule.ElseRule && rule.Filter != null)
+            if (!rule.ElseRule && rule.IsVisible(zoom))
             {
-                throw new InvalidOperationException($"Else rule '{rule.Name}' cannot have a filter.");
-            }
+                bool matches;
+                try
+                {
+                    matches = rule.Matches(context);
+                }
+                catch (StyleEvaluationException exception)
+                {
+                    throw new StyleRuleEvaluationException(rule.Id, exception.Code);
+                }
 
-            if (!rule.ElseRule && rule.IsVisible(zoom) && rule.Matches(context))
-            {
-                matched.Add(rule);
-                scopes.Add(rule.LegacyScope ?? (object)(rule.Scope ?? string.Empty));
+                if (matches)
+                {
+                    matched.Add(rule);
+                    if (rule.LegacyScope == null)
+                        ordinaryMatched = true;
+                    else
+                        legacyScopes.Add(rule.LegacyScope);
+                }
             }
         }
 
@@ -66,7 +78,9 @@ public sealed class StyleSheet
         {
             if (matched.Contains(rule) ||
                 (rule.ElseRule && rule.IsVisible(zoom) &&
-                 !scopes.Contains(rule.LegacyScope ?? (object)(rule.Scope ?? string.Empty))))
+                 (rule.LegacyScope == null
+                     ? !ordinaryMatched && legacyScopes.Count == 0
+                     : !legacyScopes.Contains(rule.LegacyScope))))
             {
                 result.Add(rule);
             }
@@ -82,11 +96,21 @@ public sealed class StyleSheet
         {
             if (rule == null)
                 throw new ArgumentException("Style sheet rules must not contain null.", nameof(rules));
-            if (rule.Symbolizers.IsDefault)
-                rule.Symbolizers = ImmutableArray<Symbolizer>.Empty;
-            if (rule.Symbolizers.Any(symbolizer => symbolizer == null))
+            if (rule.ElseRule && rule.Filter != null)
+                throw new InvalidOperationException($"Else rule '{rule.Name}' cannot have a filter.");
+            if (rule.VisibleLimit.HasValue)
+                Model.ModelValidation.ValidateVisibleLimit(rule.VisibleLimit.Value, $"rules[{rule.Id}].visibleLimit");
+            var normalized = rule.Symbolizers.IsDefault
+                ? rule.CopyWithSymbolizers(ImmutableArray<Symbolizer>.Empty)
+                : rule;
+            if (normalized.Symbolizers.Any(symbolizer => symbolizer == null))
                 throw new ArgumentException("Style sheet rules must not contain null symbolizers.", nameof(rules));
-            yield return rule;
+            foreach (var symbolizer in normalized.Symbolizers)
+            {
+                if (symbolizer.VisibleLimit.HasValue)
+                    Model.ModelValidation.ValidateVisibleLimit(symbolizer.VisibleLimit.Value, $"rules[{rule.Id}].symbolizer.visibleLimit");
+            }
+            yield return normalized;
         }
     }
 }

@@ -18,15 +18,15 @@ public class PropertyIsBetweenType : ComparisonOpsType
     public override object Accept(IFilterVisitor visitor, object extraData)
     {
         visitor.VisitObject(Item, extraData);
-        var propertyExpression = (CSharpExpressionV2)visitor.Pop();
+        var propertyExpression = (CSharpExpression)visitor.Pop();
 
         visitor.VisitObject(LowerBoundary, extraData);
-        var lowerBoundaryExpression = (CSharpExpressionV2)visitor.Pop();
+        var lowerBoundaryExpression = (CSharpExpression)visitor.Pop();
 
         visitor.VisitObject(UpperBoundary, extraData);
-        var upperBoundaryExpression = (CSharpExpressionV2)visitor.Pop();
+        var upperBoundaryExpression = (CSharpExpression)visitor.Pop();
 
-        visitor.Push(CSharpExpressionV2.Create<bool>(
+        visitor.Push(CSharpExpression.Create<bool>(
             $"{propertyExpression.FuncName}(feature) >= {lowerBoundaryExpression.FuncName}(feature) && {propertyExpression.FuncName}(feature) <= {upperBoundaryExpression.FuncName}(feature)"));
 
         return null;

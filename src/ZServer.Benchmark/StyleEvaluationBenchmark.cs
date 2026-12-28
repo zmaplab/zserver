@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using BenchmarkDotNet.Attributes;
 using NetTopologySuite.Geometries;
@@ -39,7 +38,7 @@ public class StyleEvaluationBenchmark
         }
 
         _template = CreateStyleGroup();
-        _reusedGroup = _template.Clone();
+        _reusedGroup = _template.CloneForRuntime();
     }
 
     /// <summary>
@@ -53,7 +52,7 @@ public class StyleEvaluationBenchmark
 
         foreach (var feature in _features)
         {
-            var group = _template.Clone();
+            var group = _template.CloneForRuntime();
             checksum += GetChecksum(group, feature);
         }
 
@@ -85,49 +84,49 @@ public class StyleEvaluationBenchmark
             [
                 new FillSymbolizer
                 {
-                    Opacity = new CSharpExpressionV2<float?>(_ => 1),
-                    Pattern = new CSharpExpressionV2<string>(_ => "pattern"),
-                    Color = new CSharpExpressionV2<string>(feature => feature["value"].ToString()),
-                    Translate = new CSharpExpressionV2<double[]>( _ => [1, 1]),
-                    TranslateAnchor = new CSharpExpressionV2<TranslateAnchor?>(_ => TranslateAnchor.Map)
+                    Opacity = new CSharpExpression<float?>(_ => 1),
+                    Pattern = new CSharpExpression<string>(_ => "pattern"),
+                    Color = new CSharpExpression<string>(feature => feature["value"].ToString()),
+                    Translate = new CSharpExpression<double[]>( _ => [1, 1]),
+                    TranslateAnchor = new CSharpExpression<TranslateAnchor?>(_ => TranslateAnchor.Map)
                 },
                 new LineSymbolizer
                 {
-                    Opacity = new CSharpExpressionV2<float?>(_ => 1),
-                    Pattern = new CSharpExpressionV2<string>(_ => "pattern"),
-                    Width = new CSharpExpressionV2<int?>(_ => 2),
-                    Color = new CSharpExpressionV2<string>(_ => "#000000"),
-                    DashArray = new CSharpExpressionV2<float[]>(_ => [5, 5]),
-                    DashOffset = new CSharpExpressionV2<float?>(_ => 0),
-                    LineJoin = new CSharpExpressionV2<string>(_ => "Round"),
-                    LineCap = new CSharpExpressionV2<string>(_ => "Round"),
-                    Translate = new CSharpExpressionV2<double[]>(_ => [1, 1]),
-                    TranslateAnchor = new CSharpExpressionV2<TranslateAnchor>(_ => TranslateAnchor.Map),
-                    GapWidth = new CSharpExpressionV2<int?>(_ => 10),
-                    Offset = new CSharpExpressionV2<int?>(_ => 0),
-                    Blur = new CSharpExpressionV2<int?>(_ => 0),
-                    Gradient = new CSharpExpressionV2<int?>(_ => 0)
+                    Opacity = new CSharpExpression<float?>(_ => 1),
+                    Pattern = new CSharpExpression<string>(_ => "pattern"),
+                    Width = new CSharpExpression<int?>(_ => 2),
+                    Color = new CSharpExpression<string>(_ => "#000000"),
+                    DashArray = new CSharpExpression<float[]>(_ => [5, 5]),
+                    DashOffset = new CSharpExpression<float?>(_ => 0),
+                    LineJoin = new CSharpExpression<string>(_ => "Round"),
+                    LineCap = new CSharpExpression<string>(_ => "Round"),
+                    Translate = new CSharpExpression<double[]>(_ => [1, 1]),
+                    TranslateAnchor = new CSharpExpression<TranslateAnchor>(_ => TranslateAnchor.Map),
+                    GapWidth = new CSharpExpression<int?>(_ => 10),
+                    Offset = new CSharpExpression<int?>(_ => 0),
+                    Blur = new CSharpExpression<int?>(_ => 0),
+                    Gradient = new CSharpExpression<int?>(_ => 0)
                 },
                 new TextSymbolizer
                 {
-                    Label = new CSharpExpressionV2<string>(feature => feature["value"].ToString()),
-                    Color = new CSharpExpressionV2<string>(_ => "#000000"),
-                    Translate = new CSharpExpressionV2<double[]>(_ => [1, 1]),
-                    Opacity = new CSharpExpressionV2<float?>(_ => 1),
-                    BackgroundColor = new CSharpExpressionV2<string>(_ => "#FFFFFF"),
-                    BackgroundOpacity = new CSharpExpressionV2<float?>(_ => 1),
-                    Radius = new CSharpExpressionV2<float?>(_ => 0),
-                    RadiusColor = new CSharpExpressionV2<string>(_ => "#000000"),
-                    RadiusOpacity = new CSharpExpressionV2<float?>(_ => 1),
-                    Font = new CSharpExpressionV2<List<string>>(_ => ["Arial"]),
-                    Size = new CSharpExpressionV2<int?>(_ => 12),
-                    Weight = new CSharpExpressionV2<string>(_ => "Normal"),
-                    Style = new CSharpExpressionV2<string>(_ => "Normal"),
-                    Align = new CSharpExpressionV2<string>(_ => "Center"),
-                    Rotate = new CSharpExpressionV2<float?>(_ => 0),
-                    Transform = new CSharpExpressionV2<TextTransform>(_ => TextTransform.None),
-                    Offset = new CSharpExpressionV2<float[]>(_ => [0, 0]),
-                    OutlineSize = new CSharpExpressionV2<int?>(_ => 1)
+                    Label = new CSharpExpression<string>(feature => feature["value"].ToString()),
+                    Color = new CSharpExpression<string>(_ => "#000000"),
+                    Translate = new CSharpExpression<double[]>(_ => [1, 1]),
+                    Opacity = new CSharpExpression<float?>(_ => 1),
+                    BackgroundColor = new CSharpExpression<string>(_ => "#FFFFFF"),
+                    BackgroundOpacity = new CSharpExpression<float?>(_ => 1),
+                    Radius = new CSharpExpression<float?>(_ => 0),
+                    RadiusColor = new CSharpExpression<string>(_ => "#000000"),
+                    RadiusOpacity = new CSharpExpression<float?>(_ => 1),
+                    Font = new CSharpExpression<List<string>>(_ => ["Arial"]),
+                    Size = new CSharpExpression<int?>(_ => 12),
+                    Weight = new CSharpExpression<string>(_ => "Normal"),
+                    Style = new CSharpExpression<string>(_ => "Normal"),
+                    Align = new CSharpExpression<string>(_ => "Center"),
+                    Rotate = new CSharpExpression<float?>(_ => 0),
+                    Transform = new CSharpExpression<TextTransform>(_ => TextTransform.None),
+                    Offset = new CSharpExpression<float[]>(_ => [0, 0]),
+                    OutlineSize = new CSharpExpression<int?>(_ => 1)
                 }
             ]
         };

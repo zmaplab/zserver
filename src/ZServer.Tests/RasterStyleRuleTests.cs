@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap;
+using ZMap.Engine.Rendering;
+using ZMap.Engine.Runtime;
 using ZMap.Infrastructure;
 using ZMap.Model;
 using ZMap.Rendering;
@@ -17,9 +19,7 @@ using ZMap.Source;
 using ZMap.Source.CloudOptimizedGeoTIFF;
 using ZMap.Style;
 using ZMap.TileGrid;
-using ZServer.Model;
-using ZServer.Rendering;
-using ZServer.Runtime;
+using ZMap.Configuration;
 using ZServer.Secrets;
 
 namespace ZServer.Tests;
@@ -36,10 +36,14 @@ public class RasterStyleRuleTests
     public async Task RasterAndTilesApplyRulesAndSymbolFilters(bool tiled)
     {
         var bounds = new Envelope(-0.9, 0.9, -0.9, 0.9);
-        var first = new RasterSymbolizer();
-        var filtered = new RasterSymbolizer { Filter = StyleValueFactory.Constant<bool?>(false) };
-        var last = new RasterSymbolizer();
-        var fallback = new RasterSymbolizer();
+        var first = new RasterSymbolizer { Opacity = StyleValueFactory.Constant<float?>(0.1f) };
+        var filtered = new RasterSymbolizer
+        {
+            Filter = StyleValueFactory.Constant<bool?>(false),
+            Opacity = StyleValueFactory.Constant<float?>(0.9f)
+        };
+        var last = new RasterSymbolizer { Opacity = StyleValueFactory.Constant<float?>(0.2f) };
+        var fallback = new RasterSymbolizer { Opacity = StyleValueFactory.Constant<float?>(0.3f) };
         var contextSeen = false;
         var ordinary = new StyleRule
         {
@@ -59,12 +63,14 @@ public class RasterStyleRuleTests
 
         await using var output = await new RenderService(graphics).RenderAsync(request);
         Assert.True(contextSeen);
-        Assert.Equal(new[] { first, last }, graphics.Styles);
+        Assert.Equal(new[] { 0.1f, 0.2f }, graphics.Styles.Select(style => style.Opacity));
 
-        ordinary.Filter = StyleValueFactory.Constant<bool?>(false);
+        var fallbackSheet = new StyleSheet([ignored, otherwise,
+            new StyleRule { Filter = StyleValueFactory.Constant<bool?>(false), Symbolizers = [first, filtered, last] }], "test");
+        var fallbackRequest = CreateRequest(tiled, bounds, fallbackSheet, new Zoom(1, ZoomUnits.Scale));
         graphics.Styles.Clear();
-        await using var fallbackOutput = await new RenderService(graphics).RenderAsync(request);
-        Assert.Equal(new[] { fallback }, graphics.Styles);
+        await using var fallbackOutput = await new RenderService(graphics).RenderAsync(fallbackRequest);
+        Assert.Equal(new[] { 0.3f }, graphics.Styles.Select(style => style.Opacity));
     }
 
     /// <summary>实际栅格化使用当前请求的比例尺或缩放级别计算透明度。</summary>
@@ -143,7 +149,7 @@ public class RasterStyleRuleTests
             await sourceLayer.SourceProvider.OpenAsync(sourceLayer.SourceDefinition, sourceLayer.SourceInfo,
                 sourceLayer.SourceOpenContext, CancellationToken.None));
         var zoom = new Zoom(reader.GridSet.GridLevels["0"].ScaleDenominator, ZoomUnits.Scale);
-        var viewport = new Viewport { Extent = bounds, Width = 512, Height = 512, Transparent = true };
+        var viewport = new Viewport { Extent = bounds, Width = 512, Height = 512 };
         var renderer = new RenderService(new SkiaImageRenderBackend());
         var redX = -1;
         var redY = -1;
@@ -158,8 +164,7 @@ public class RasterStyleRuleTests
         {
             var layer = snapshot.Layers[name];
             var request = new RenderRequest([new RuntimeLayerSelection(layer, layer.DefaultStyleSheet, null, 0)],
-                snapshot.Version, viewport, 3857, zoom, "image/png", true, null, 1,
-                ImmutableDictionary<string, object>.Empty, CancellationToken.None);
+                snapshot.Version, viewport, 3857, zoom, "image/png", true, null, CancellationToken.None);
             await using var stream = await renderer.RenderAsync(request);
             using var bitmap = SkiaSharp.SKBitmap.Decode(stream);
             Assert.NotNull(bitmap);
@@ -200,7 +205,7 @@ public class RasterStyleRuleTests
             SourceOpenContext.ForFiles(), info, new TestProvider(tiled));
         return new RenderRequest([new RuntimeLayerSelection(layer, sheet, null, 0)], 1,
             new Viewport { Extent = bounds, Width = 256, Height = 256 }, 4326, zoom, "image/png",
-            true, null, 1, ImmutableDictionary<string, object>.Empty, CancellationToken.None);
+            true, null, CancellationToken.None);
     }
 
     private sealed class TestProvider(bool tiled) : ISourceProvider
@@ -243,17 +248,23 @@ public class RasterStyleRuleTests
 
     private sealed class RecordingBackend : IImageRenderBackend
     {
-        public readonly List<RasterSymbolizer> Styles = [];
+        public readonly List<EvaluatedRasterSymbolizer> Styles = [];
         public string Id => "recording";
         public ImageBackendCapabilities Capabilities => ImageBackendCapabilities.Unrestricted;
         public bool CanEncode(string format, bool transparent) => true;
         public IRenderTarget CreateTarget(RenderTargetDescriptor descriptor) => new Target(this);
         private sealed class Target(RecordingBackend owner) : IRenderTarget
         {
-            public void Draw(Geometry geometry, Symbolizer symbolizer, ExpressionContext context,
+            public void Draw(Geometry geometry, EvaluatedSymbolizer symbolizer,
                 CancellationToken cancellationToken) => throw new NotSupportedException();
-            public void DrawRaster(Envelope extent, Envelope geometry, ImageData image, RasterSymbolizer symbolizer,
-                ExpressionContext context, CancellationToken cancellationToken) => owner.Styles.Add(symbolizer);
+            public void DrawRaster(Envelope extent, Envelope geometry, ImageData image,
+                EvaluatedRasterSymbolizer symbolizer, CancellationToken cancellationToken) =>
+                owner.Styles.Add(symbolizer);
+            public void DrawProjectedRaster(Envelope sourceExtent,
+                ProjNet.CoordinateSystems.CoordinateSystem sourceCrs,
+                ProjNet.CoordinateSystems.CoordinateSystem targetCrs, ImageData image,
+                EvaluatedRasterSymbolizer symbolizer, CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
             public Stream Encode(string format, bool bordered, CancellationToken cancellationToken) => new MemoryStream([1]);
             public void Dispose() { }
         }

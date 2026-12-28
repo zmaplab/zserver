@@ -1,9 +1,5 @@
-using System;
-using System.Collections.Immutable;
 using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
-using ZMap.Model;
 
 namespace ZMap.Source;
 
@@ -31,13 +27,7 @@ public sealed class ResolvedConnectionProfile : IDisposable
     /// <param name="provider">Provider 标识；不得为空。</param>
     /// <param name="connectionString">已包含凭据的连接字符串；不得为空，禁止记录。</param>
     /// <param name="isLegacy">是否来自旧版 <c>connectionString</c> 配置。</param>
-    /// <param name="pooling">池配置；为 null 时使用默认值。</param>
-    /// <param name="connectionTimeout">连接超时；可为 null。</param>
-    /// <param name="commandTimeout">命令超时；可为 null。</param>
-    /// <param name="sslMode">SSL 模式；可为空。</param>
-    public ResolvedConnectionProfile(string profileId, string provider, string connectionString, bool isLegacy,
-        PoolingOptions pooling = null, TimeSpan? connectionTimeout = null, TimeSpan? commandTimeout = null,
-        string sslMode = null)
+    public ResolvedConnectionProfile(string profileId, string provider, string connectionString, bool isLegacy)
     {
         if (string.IsNullOrWhiteSpace(profileId))
         {
@@ -58,10 +48,6 @@ public sealed class ResolvedConnectionProfile : IDisposable
         Provider = provider;
         IsLegacy = isLegacy;
         ConnectionString = connectionString;
-        Pooling = pooling ?? new PoolingOptions();
-        ConnectionTimeout = connectionTimeout;
-        CommandTimeout = commandTimeout;
-        SslMode = sslMode;
         Identity = ComputeIdentity(profileId, provider, connectionString);
     }
 
@@ -86,29 +72,9 @@ public sealed class ResolvedConnectionProfile : IDisposable
     public bool IsLegacy { get; }
 
     /// <summary>
-    /// 连接字符串；含凭据，仅在驱动/Provider 内部使用。
+    /// 连接字符串；含凭据，仅可传给驱动/Provider，禁止记录到日志、异常消息或缓存键。
     /// </summary>
-    internal string ConnectionString { get; }
-
-    /// <summary>
-    /// 池配置。
-    /// </summary>
-    public PoolingOptions Pooling { get; }
-
-    /// <summary>
-    /// 连接超时。
-    /// </summary>
-    public TimeSpan? ConnectionTimeout { get; }
-
-    /// <summary>
-    /// 命令超时。
-    /// </summary>
-    public TimeSpan? CommandTimeout { get; }
-
-    /// <summary>
-    /// SSL 模式。
-    /// </summary>
-    public string SslMode { get; }
+    public string ConnectionString { get; }
 
     /// <summary>
     /// 释放档案；首版连接池由 Provider 持有，本方法只标记状态。

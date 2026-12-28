@@ -1,8 +1,9 @@
 using System;
 using System.IO;
-using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap.Model;
@@ -10,7 +11,7 @@ using ZMap.Source;
 using ZMap.Source.CloudOptimizedGeoTIFF;
 using ZMap.Source.ShapeFile;
 using ZServer.Secrets;
-using ZServer.Store;
+using ZMap.Configuration.Stores;
 
 namespace ZServer.Tests;
 
@@ -154,6 +155,100 @@ public class SourceReaderTests
         Assert.Equal("sources.osm", exception.Path);
     }
 
+    /// <summary>配置显式 sourceSRID 时覆盖 .prj 推断结果，并允许非规范 .prj 正常读取要素。</summary>
+    [Fact]
+    public async Task ConfiguredSridOverridesNonAuthoritativeShapeFileProjection()
+    {
+        var temp = OperatingSystem.IsMacOS() && Path.GetTempPath().StartsWith("/var/", StringComparison.Ordinal)
+            ? "/private" + Path.GetTempPath() : Path.GetTempPath();
+        var root = Path.Combine(temp, "zserver-shapefile-srid-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var fixture = Path.Combine(AppContext.BaseDirectory, "shapes");
+            var file = Path.Combine(root, "buildings.shp");
+            foreach (var extension in new[] { ".shp", ".shx", ".dbf" })
+            {
+                File.Copy(Path.Combine(fixture, "osmbuildings" + extension),
+                    Path.Combine(root, "buildings" + extension));
+            }
+
+            // 不带 AUTHORITY 的 .prj 解析结果为 -1，必须由配置 sourceSRID 覆盖。
+            File.WriteAllText(Path.Combine(root, "buildings.prj"),
+                "GEOGCS[\"GCS_WGS_1984\",DATUM[\"D_WGS_1984\",SPHEROID[\"WGS_1984\",6378137.0,298.257223563]]," +
+                "PRIMEM[\"Greenwich\",0.0],UNIT[\"Degree\",0.0174532925199433]]");
+
+            using var provider = new ShapeFileSourceProvider();
+            var store = new SourceCatalogStore([provider], new EnvironmentSecretResolver());
+            using var catalog = await store.BuildAsync([
+                FileConfig("buildings", file, "shapefile", root, sourceSrid: 4326)
+            ]);
+
+            var info = catalog.SourceInfos["buildings"];
+            Assert.Equal(4326, info.Srid);
+            var source = catalog.Sources["buildings"];
+            await using var reader = Assert.IsAssignableFrom<IVectorReader>(
+                await catalog.GetProvider(source)
+                    .OpenAsync(source, info, catalog.CreateOpenContext("buildings"), CancellationToken.None));
+            Assert.True(await CountAsync(reader, info.Extent.Value) > 0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>配置 sourceSRID 与 .prj 不一致时以配置为准，不判定为源错误。</summary>
+    [Fact]
+    public async Task ConfiguredSridOverridesConflictingShapeFileProjection()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, "shapes");
+        var file = Path.Combine(root, "osmbuildings.shp");
+        using var provider = new ShapeFileSourceProvider();
+        var store = new SourceCatalogStore([provider], new EnvironmentSecretResolver());
+        using var catalog = await store.BuildAsync([
+            FileConfig("osm", file, "shapefile", root, sourceSrid: 3857)
+        ]);
+
+        Assert.Equal(3857, catalog.SourceInfos["osm"].Srid);
+    }
+
+    /// <summary>同一 ShapeFile 快照在克隆间共享几何有效性缓存，后续请求不重复新增校验项。</summary>
+    [Fact]
+    public async Task ShapeFileValidityCacheIsSharedAcrossClonesAndReused()
+    {
+        var file = Path.Combine(AppContext.BaseDirectory, "shapes", "osmbuildings.shp");
+        using var source = new ShapeFileSource(file);
+        await source.LoadAsync();
+        using var clone = (ShapeFileSource)source.Clone();
+        var extent = new Envelope(-1e12, 1e12, -1e12, 1e12);
+
+        var first = await CountSourceFeaturesAsync(source, extent);
+        Assert.True(first > 0);
+        var snapshot = typeof(ShapeFileSource)
+            .GetField("_snapshot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source)!;
+        var cache = snapshot.GetType()
+            .GetField("GeometryValidity", BindingFlags.Instance | BindingFlags.Public)!.GetValue(snapshot)!;
+        var countProperty = cache.GetType().GetProperty("Count")!;
+        var cachedAfterFirst = (int)countProperty.GetValue(cache)!;
+        Assert.True(cachedAfterFirst >= first);
+
+        var second = await CountSourceFeaturesAsync(clone, extent);
+        Assert.Equal(first, second);
+        Assert.Equal(cachedAfterFirst, (int)countProperty.GetValue(cache)!);
+    }
+
+    private static async Task<int> CountSourceFeaturesAsync(ShapeFileSource source, Envelope extent)
+    {
+        var count = 0;
+        await foreach (var _ in source.GetFeaturesAsync(extent, null))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
     private static async Task<int> CountAsync(IVectorReader reader, ModelExtent extent)
     {
         var count = 0;
@@ -167,8 +262,19 @@ public class SourceReaderTests
         return count;
     }
 
-    private static JObject FileConfig(string id, string file, string format, string root)
+    private static JObject FileConfig(string id, string file, string format, string root, int? sourceSrid = null)
     {
+        var source = new JObject
+        {
+            ["provider"] = format,
+            ["file"] = file,
+            ["format"] = format
+        };
+        if (sourceSrid.HasValue)
+        {
+            source["sourceSrid"] = sourceSrid.Value;
+        }
+
         return new JObject
         {
             ["sourceSecurity"] = new JObject
@@ -177,12 +283,7 @@ public class SourceReaderTests
             },
             ["sources"] = new JObject
             {
-                [id] = new JObject
-                {
-                    ["provider"] = format,
-                    ["file"] = file,
-                    ["format"] = format
-                }
+                [id] = source
             }
         };
     }

@@ -10,6 +10,7 @@
         <se:Abstract>polygon_sld</se:Abstract>
     </se:Description>
     <NamedLayer>
+        <se:Name>polygon</se:Name>
         <UserStyle>
             <se:FeatureTypeStyle>
                 <se:Rule>
@@ -24,7 +25,7 @@
                             <se:SvgParameter name="stroke-opacity">1</se:SvgParameter>
                             <se:SvgParameter name="stroke-width">2</se:SvgParameter>
                             <se:SvgParameter name="stroke-dasharray">5 5</se:SvgParameter>
-                            <se:SvgParameter name="stroke-dashOffset">0</se:SvgParameter>
+                            <se:SvgParameter name="stroke-dashoffset">0</se:SvgParameter>
                         </se:Stroke>
                     </se:LineSymbolizer>
                 </se:Rule>

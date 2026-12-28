@@ -104,3 +104,13 @@ IImageRenderBackend（Skia） → IRenderTarget → Stream
 - 引擎类改造可能影响 GDAL/PostGIS 行为：以现有测试 + 跳过策略为准，不伪造验证。
 - WMTS/XYZ 缓存键变化会影响升级后首请求性能：文档提示预热或接受冷启动。
 - Orleans 与 API 必须同版本：文档与部署清单明确，避免滚动升级混跑。
+
+
+## 10. 2026-12-28 追加修复设计决定
+
+- `DatabaseSourceDefinition.OverlapOperator` 默认 `&&`，`SourceCatalogStore` 仅接受 `&&`/`ST_Intersects` 并规范化；`PostgreSourceProvider.CreateSource` 传给数据源。`LegacyLayerSourceNormalizer` 对旧 `layers.<id>.sourceOverlapOperator` 抛 `ModelValidationException`（code=`migration`），消息包含目标字段与示例值；`RefreshConfigService` 失败日志输出 `Path (Code): Message`。
+- `RuntimeWmtsRenderService` 拆分统一准备流程 `PrepareTileAsync`；新增 `TryGetCachedTileAsync` 仅返回授权且命中的成功流，非命中/错误/未就绪返回 null。`TileDispatcher` 在 API 入口调用该快捷路径，命中直接流式返回；未命中走 Grain，Grain 成功且 API 快照版本未变化时回填 API 本地版本化缓存。
+- 本地文件数据源不再复制：删除 `SnapshotFileSet`；ShapeFile/COG/GDAL 直接使用原路径。ShapeFile `.sidx` 按源文件时间戳复用/重建，写失败时回退内存索引；COG 缓存身份为原路径 + 文件大小/修改时间；GDAL 池仅持有数据集句柄。
+- `PostgreDiscoveryCache` 为进程级静态缓存（连接串 SHA-256、`Table`、`MetadataGeometryColumn` 为键，1024 项，30 分钟绝对过期，不存明文连接串）；`PostgreSourceProvider.ResolveMetadataAsync` 先读取缓存，仅对缺失键按原连接批量发现，并用缓存字段重新执行定义/权限/固定过滤校验与原始批次索引映射。
+- `PostgreSource.GetBaseSqlEntry` 使用 `MemoryCache`（1024 项，1 分钟绝对过期），缓存 SQL 和固定过滤参数模板；键包含表、几何列、ID、排序后的属性列、固定过滤和 overlapOperator。
+- `SkiaResourceLoader` 默认使用静态共享 `ResourceCache`（填充图/SKImage、图标/SKBitmap 各 128 项、30 分钟空闲）；路径策略仍先校验，请求级 Dispose 不再释放共享缓存。

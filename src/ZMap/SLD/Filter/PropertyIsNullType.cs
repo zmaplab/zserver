@@ -13,9 +13,9 @@ public class PropertyIsNullType : ComparisonOpsType
     {
         visitor.VisitObject(PropertyName, extraData);
 
-        var expression = (CSharpExpressionV2)visitor.Pop();
+        var expression = (CSharpExpression)visitor.Pop();
 
-        visitor.Push(CSharpExpressionV2.Create<bool>($"{expression.FuncName}(feature) == null"));
+        visitor.Push(CSharpExpression.Create<bool>($"{expression.FuncName}(feature) == null"));
 
         return null;
     }

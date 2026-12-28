@@ -1,6 +1,5 @@
 using Xunit;
-using System.IO;
-using ZMap.Infrastructure;
+using ZServer.Caching;
 
 namespace ZServer.Tests;
 
@@ -9,17 +8,20 @@ public class UtilityTests
     [Fact]
     public void GetWmtsPath()
     {
-        var b = Utility.GetWmtsPath("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 1, true);
-        Assert.StartsWith("wmts" + Path.DirectorySeparatorChar, b.IntervalPath);
-        Assert.EndsWith(".png", b.IntervalPath);
-        Assert.Equal(b.IntervalPath, Utility.GetWmtsPath("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 1, true).IntervalPath);
-        Assert.NotEqual(b.IntervalPath, Utility.GetWmtsPath("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 2, true).IntervalPath);
+        var b = new TileCacheKey("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 1, true);
+        Assert.Equal("wmts:" + b.Digest, b.RoutingKey);
+        Assert.DoesNotContain("/", b.RoutingKey);
+        Assert.DoesNotContain("\\", b.RoutingKey);
+        Assert.Equal(b.RoutingKey,
+            new TileCacheKey("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 1, true).RoutingKey);
+        Assert.NotEqual(b.RoutingKey,
+            new TileCacheKey("abcd", "Equal", "image/png", "ESPG:4326", "14", 1, 2, true).RoutingKey);
     }
 
     [Fact]
     public void GetWmtsPathSeparatesStyleAndSanitizesSegments()
     {
-        var path = Utility.GetWmtsPath(
+        var path = new TileCacheKey(
             "group/../layer",
             "filter/with\\separators",
             "image/png",
@@ -30,9 +32,9 @@ public class UtilityTests
             false,
             "style/one");
 
-        Assert.DoesNotContain("..", path.IntervalPath);
-        Assert.DoesNotContain(Path.DirectorySeparatorChar + "..", path.IntervalPath);
-        Assert.DoesNotContain("group", path.IntervalPath);
-        Assert.DoesNotContain("style", path.IntervalPath);
+        Assert.DoesNotContain("..", path.RoutingKey);
+        Assert.DoesNotContain(System.IO.Path.DirectorySeparatorChar + "..", path.RoutingKey);
+        Assert.DoesNotContain("group", path.RoutingKey);
+        Assert.DoesNotContain("style", path.RoutingKey);
     }
 }

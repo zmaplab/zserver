@@ -1,0 +1,28 @@
+{
+  "sourceSecurity": { "allowedFileRoots": ["."] },
+  "sources": {
+    "zserver": {
+      "provider": "ZMap.Source.ShapeFile.ShapeFileSource, ZMap.Source.ShapeFile",
+      "file": "shapes/osmbuildings.shp",
+      "format": "shapefile"
+    }
+  },
+  "styleGroups": {
+    "polygon": {
+      "styles": [
+        { "type": "fill", "color": "#66FF99", "opacity": 0.7 }
+      ]
+    }
+  },
+  "resourceGroups": {
+    "zserver": { "description": "zserver" }
+  },
+  "layers": {
+    "polygon": {
+      "resourceGroup": "zserver",
+      "source": "zserver",
+      "sourceSRID": 4326,
+      "styleGroups": ["polygon"]
+    }
+  }
+}

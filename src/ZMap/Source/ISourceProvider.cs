@@ -1,11 +1,6 @@
-using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Threading;
-using System.Threading.Tasks;
 using ZMap.Model;
 using ZMap.TileGrid;
-using ProjNet.CoordinateSystems;
 
 namespace ZMap.Source;
 
@@ -17,18 +12,8 @@ namespace ZMap.Source;
 /// 不接受任意 CLR 类型名反射。Provider 可以持有连接池/文件快照等共享资源，
 /// 但不得持有请求级游标、事务或 HTTP 响应。
 /// </remarks>
-public interface ISourceProvider
+public interface ISourceProvider : ISourceProviderDescriptor
 {
-    /// <summary>
-    /// Provider 稳定标识，例如 <c>postgis</c>、<c>shapefile</c>、<c>cog</c>、<c>gdal</c>、<c>wmts</c>。
-    /// </summary>
-    string ProviderId { get; }
-
-    /// <summary>
-    /// Provider 提供的数据读取形态。
-    /// </summary>
-    SourceDataKind DataKind { get; }
-
     /// <summary>
     /// 是否支持在数据源侧按 <c>QueryOptions.OrderBy</c> 排序；不支持时发布期拒绝该配置。
     /// </summary>
@@ -44,8 +29,19 @@ public interface ISourceProvider
     void ValidateRequestFilter(string filter) =>
         throw new NotSupportedException("The source provider does not support request filtering.");
 
+    /// <summary>验证请求过滤语法、数据源字段权限和图层字段白名单。</summary>
+    /// <param name="filter">非空过滤表达式。</param>
+    /// <param name="info">候选阶段发现的数据源字段元数据。</param>
+    /// <param name="allowedFields">图层允许使用的字段；为空表示使用数据源可读字段。</param>
+    /// <exception cref="ArgumentNullException">字段元数据为空。</exception>
+    void ValidateRequestFilter(string filter, SourceInfo info, IReadOnlySet<string> allowedFields = null)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        ValidateRequestFilter(filter);
+    }
+
     /// <summary>是否支持在数据源侧安全执行旧版固定过滤。</summary>
-    bool SupportsLegacyFixedFilter => false;
+    bool SupportsFixedFilter => false;
 
     /// <summary>是否支持数据库源定义中的 ID 列及属性列限制。</summary>
     bool SupportsSourceProperties => false;
@@ -55,8 +51,8 @@ public interface ISourceProvider
     /// <param name="info">已发现的数据源字段和访问权限。</param>
     /// <exception cref="ArgumentException">过滤不合法或引用不可读字段。</exception>
     /// <exception cref="NotSupportedException">Provider 不支持旧版固定过滤。</exception>
-    void ValidateLegacyFixedFilter(string filter, SourceInfo info) =>
-        throw new NotSupportedException("The source provider does not support legacy fixed filtering.");
+    void ValidateFixedFilter(string filter, SourceInfo info) =>
+        throw new NotSupportedException("The source provider does not support fixed filtering.");
 
     /// <summary>
     /// 发现数据源元数据；候选快照构建失败时不得发布。

@@ -96,4 +96,39 @@ public sealed record SourceInfo
     /// 栅格波段数；非栅格可为空，非 null 时必须大于零。
     /// </summary>
     public int? Bands { get; init; }
+
+    /// <summary>按数据源元数据值比较两个发现结果，字段列表按内容比较。</summary>
+    /// <param name="other">待比较的数据源元数据；可为 null。</param>
+    /// <returns>全部元数据值相等时返回 true。</returns>
+    public bool Equals(SourceInfo other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (other is null) return false;
+
+        return Srid == other.Srid &&
+               EqualityComparer<ModelExtent?>.Default.Equals(Extent, other.Extent) &&
+               GeometryType == other.GeometryType &&
+               Fields.IsDefault == other.Fields.IsDefault &&
+               Fields.AsSpan().SequenceEqual(other.Fields.AsSpan()) &&
+               string.Equals(Format, other.Format, StringComparison.Ordinal) &&
+               string.Equals(GridSet, other.GridSet, StringComparison.Ordinal) &&
+               Bands == other.Bands;
+    }
+
+    /// <summary>按数据源元数据计算哈希，与值相等比较保持一致。</summary>
+    /// <returns>元数据哈希值。</returns>
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Srid);
+        hash.Add(Extent);
+        hash.Add(GeometryType);
+        hash.Add(Fields.IsDefault);
+        if (!Fields.IsDefault)
+            foreach (var field in Fields) hash.Add(field);
+        hash.Add(Format, StringComparer.Ordinal);
+        hash.Add(GridSet, StringComparer.Ordinal);
+        hash.Add(Bands);
+        return hash.ToHashCode();
+    }
 }

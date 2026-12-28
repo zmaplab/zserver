@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,97 +9,79 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Xunit;
+using ZMap.Engine.Runtime;
 using ZMap.Infrastructure;
+using ZMap.Model;
+using ZMap.Runtime;
 using ZMap.Source;
 using ZMap.Source.CloudOptimizedGeoTIFF;
 using ZMap.Source.ShapeFile;
-using ZServer.Model;
-using ZServer.Runtime;
+using ZMap.Configuration;
 using ZServer.Secrets;
 using ZServer.Store;
 
 namespace ZServer.Tests;
 
+/// <summary>验证本地文件数据源直接读取原文件、不复制私有快照，并保持文件变更刷新语义。</summary>
 public class LocalSnapshotFileTests
 {
+    /// <summary>COG 直接使用原文件路径，文件内容变化后缓存标识随文件元数据更新。</summary>
     [Fact]
-    public async Task CogReplacementKeepsOldPixelsAndReleasesFilesAfterLastClone()
+    public async Task CogUsesOriginalFileAndUpdatesCacheIdentityWhenFileChanges()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "zserver-cog-version-" + Guid.NewGuid().ToString("N"));
+        var directory = Path.Combine(Path.GetTempPath(), "zserver-cog-direct-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
+        var cacheDirectories = new List<string>();
         try
         {
             var path = Path.Combine(directory, "source.tif");
             File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "tiny-cog.tif"), path);
             using var old = new COGGeoTiffSource(path);
             await old.LoadAsync();
-            using var oldClone = (COGGeoTiffSource)old.Clone();
-            var oldFile = SnapshotFile(old);
+            using var oldClone = old.Clone();
+            var oldSnapshotFile = SnapshotFile(old);
+            Assert.Equal(Path.GetFullPath(path), oldSnapshotFile);
+            var oldCacheIdentity = SnapshotCacheIdentity(old);
+
             var replacement = Path.Combine(directory, "replacement.tif");
             File.Copy(path, replacement);
             SwapFirstTwoTiles(replacement);
             File.Move(replacement, path, overwrite: true);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(2));
             using var current = new COGGeoTiffSource(path);
             await current.LoadAsync();
-            var newFile = SnapshotFile(current);
-            Assert.NotEqual(oldFile, newFile);
-            Assert.NotEqual(Utility.GetTiffPath(oldFile, "0", 0, 0).FullPath,
-                Utility.GetTiffPath(newFile, "0", 0, 0).FullPath);
+            Assert.Equal(Path.GetFullPath(path), SnapshotFile(current));
+            var newCacheIdentity = SnapshotCacheIdentity(current);
+            Assert.NotEqual(oldCacheIdentity, newCacheIdentity);
+            cacheDirectories.Add(Path.GetDirectoryName(
+                Utility.GetTiffPath(path, "0", 0, 0, oldCacheIdentity).FullPath)!);
+            cacheDirectories.Add(Path.GetDirectoryName(
+                Utility.GetTiffPath(path, "0", 0, 0, newCacheIdentity).FullPath)!);
+
             var oldPixels = Assert.IsType<int[]>((await oldClone.GetImageAsync("0", 0, 0)).Data);
             var newPixels = Assert.IsType<int[]>((await current.GetImageAsync("0", 0, 0)).Data);
             Assert.Equal(200, oldPixels[0] & 0xff);
             Assert.Equal(150, (newPixels[0] >> 8) & 0xff);
             old.Dispose();
-            Assert.True(File.Exists(oldFile));
             oldClone.Dispose();
-            Assert.False(File.Exists(oldFile));
+            current.Dispose();
+            Assert.True(File.Exists(path));
+            Assert.DoesNotContain("zserver-snapshot-", oldSnapshotFile, StringComparison.Ordinal);
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            Directory.Delete(directory, true);
+            foreach (var cacheDirectory in cacheDirectories)
+            {
+                if (!Directory.Exists(cacheDirectory)) continue;
+                try { Directory.Delete(cacheDirectory, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
         }
     }
 
+    /// <summary>ShapeFile 直接使用原文件路径；替换数据文件后刷新仍发布新快照并读取新属性。</summary>
     [Fact]
-    public async Task ShapeReplacementKeepsOriginalAttributesUntilLastClone()
-    {
-        var directory = Path.Combine(Path.GetTempPath(), "zserver-shape-version-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        try
-        {
-            var path = Path.Combine(directory, "source.shp");
-            foreach (var extension in new[] { ".shp", ".shx", ".dbf", ".prj" })
-                File.Copy(Path.Combine(AppContext.BaseDirectory, "shapes", "osmbuildings" + extension),
-                    Path.ChangeExtension(path, extension));
-            using var old = new ShapeFileSource(path);
-            await old.LoadAsync();
-            using var oldClone = (ShapeFileSource)old.Clone();
-            var oldFile = SnapshotFile(old);
-            var replacement = Path.Combine(directory, "replacement.dbf");
-            File.Copy(Path.ChangeExtension(path, ".dbf"), replacement);
-            RewriteHeights(replacement);
-            File.Move(replacement, Path.ChangeExtension(path, ".dbf"), overwrite: true);
-            using var current = new ShapeFileSource(path);
-            await current.LoadAsync();
-            var oldHeights = await Heights(oldClone);
-            var newHeights = await Heights(current);
-            Assert.NotEmpty(oldHeights);
-            Assert.Equal(oldHeights.Count, newHeights.Count);
-            Assert.Contains(oldHeights, value => value != "999");
-            Assert.All(newHeights, value => Assert.Equal("999", value));
-            old.Dispose();
-            Assert.True(File.Exists(oldFile));
-            oldClone.Dispose();
-            Assert.False(File.Exists(oldFile));
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task RefreshPublishesNewVersionWhenSourceFileChangesAtSamePath()
+    public async Task ShapeUsesOriginalFileAndRefreshPublishesNewVersion()
     {
         var directory = Path.Combine(Directory.GetCurrentDirectory(), "zserver-refresh-shape-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -124,36 +105,51 @@ public class LocalSnapshotFileTests
                 ["layers"] = new JObject { ["buildings"] = new JObject { ["source"] = "buildings" } }
             };
             var services = new ServiceCollection();
-            services.AddSingleton(new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+            services.AddSingleton<ISourceProviderFactory, ShapeFileProviderFactory>();
+            using var snapshots = new TestRuntimeSnapshots(async (configurations, version, cancellationToken) =>
             {
                 var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
                 var model = await store.BuildAsync(configurations, cancellationToken);
                 return new RuntimeSnapshotBuilder().Build(model, version);
-            }));
+            });
+            services.AddTestSnapshots(snapshots);
             using var container = services.BuildServiceProvider();
-            var snapshots = container.GetRequiredService<RuntimeSnapshots>();
             var refresher = new RefreshConfigService(container, "unconfigured-sld");
             var provider = new FixedConfiguration(configuration);
             await refresher.RefreshAsync(provider, NullLogger.Instance);
             using var old = snapshots.Acquire();
+            var prototypes = (System.Collections.IDictionary)typeof(ShapeFileSourceProvider)
+                .GetField("_prototypes", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(old.Snapshot.Layers["buildings"].SourceProvider)!;
+            var oldSource = (ShapeFileSource)prototypes["buildings"]!;
+            Assert.Equal(Path.GetFullPath(path), SnapshotFile(oldSource));
+            Assert.True(File.Exists(SnapshotFile(oldSource)));
+
             var replacement = Path.Combine(directory, "replacement.dbf");
             File.Copy(Path.ChangeExtension(path, ".dbf"), replacement);
             RewriteHeights(replacement);
             File.Move(replacement, Path.ChangeExtension(path, ".dbf"), overwrite: true);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(2));
             await refresher.RefreshAsync(provider, NullLogger.Instance);
             using var current = snapshots.Acquire();
             Assert.NotEqual(old.Snapshot.Version, current.Snapshot.Version);
-            var oldHeights = await Heights(old.Snapshot.Model.Sources);
-            var newHeights = await Heights(current.Snapshot.Model.Sources);
-            Assert.NotEmpty(oldHeights);
-            Assert.Equal(oldHeights.Count, newHeights.Count);
-            Assert.Contains(oldHeights, value => value != "999");
+            var newHeights = await Heights(current.Snapshot.Layers["buildings"]);
+            Assert.NotEmpty(newHeights);
             Assert.All(newHeights, value => Assert.Equal("999", value));
+            Assert.True(File.Exists(path));
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
         }
+    }
+
+    private sealed class ShapeFileProviderFactory : ISourceProviderFactory
+    {
+        public IReadOnlyList<ISourceProvider> Create() => [new ShapeFileSourceProvider()];
     }
 
     private sealed class FixedConfiguration(JObject configuration) : IJsonStoreProvider
@@ -165,27 +161,25 @@ public class LocalSnapshotFileTests
     private static string SnapshotFile(object source)
     {
         var state = source.GetType().GetField("_snapshot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source)!;
-        return ((SnapshotFileSet)state.GetType().GetField("Files")!.GetValue(state)!).File;
+        return (string)state.GetType().GetField("File")!.GetValue(state)!;
     }
 
-    private static async Task<List<string>> Heights(ShapeFileSource source)
+    private static string SnapshotCacheIdentity(object source)
     {
-        var values = new List<string>();
-        await foreach (var feature in source.GetFeaturesAsync(new Envelope(-1e12, 1e12, -1e12, 1e12), null))
-            values.Add(Convert.ToString(feature.GetAttributes()["height"]));
-        return values;
+        var state = source.GetType().GetField("_snapshot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source)!;
+        return (string)state.GetType().GetField("CacheIdentity")!.GetValue(state)!;
     }
 
-    private static async Task<List<string>> Heights(SourceCatalog catalog)
+    private static async Task<List<string>> Heights(RuntimeLayer layer)
     {
-        var source = catalog.Sources["buildings"];
-        var info = catalog.SourceInfos["buildings"];
+        var source = layer.SourceBinding;
         await using var reader = Assert.IsAssignableFrom<IVectorReader>(
-            await catalog.GetProvider(source).OpenAsync(source, info, catalog.CreateOpenContext("buildings"),
+            await source.Provider.OpenAsync(source.Definition, source.Info, source.OpenContext,
                 CancellationToken.None));
         var values = new List<string>();
         await foreach (var feature in reader.QueryAsync(
-                           new VectorReadRequest(info.Extent.Value, null, [], null, null, null), CancellationToken.None))
+                           new VectorReadRequest(source.Info.Extent.Value, null, [], null, null, null),
+                           CancellationToken.None))
         {
             values.Add(Convert.ToString(feature.GetAttributes()["height"]));
         }

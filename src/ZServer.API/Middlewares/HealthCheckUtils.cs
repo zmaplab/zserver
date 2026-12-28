@@ -20,6 +20,7 @@ public static class HealthCheckUtils
     {
         var healthCheckOptions = new HealthCheckOptions
         {
+            Predicate = registration => !registration.Tags.Contains("configuration"),
             ResponseWriter = async (context, result) =>
             {
                 // 构建自定义响应内容

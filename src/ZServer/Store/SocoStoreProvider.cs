@@ -10,7 +10,6 @@ using Microsoft.Extensions.Primitives;
 using MongoDB.Bson;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using ZMap.Infrastructure;
 
 namespace ZServer.Store;
 

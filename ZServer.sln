@@ -11,6 +11,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZServer", "src\ZServer\ZSer
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZServer.Tests", "src\ZServer.Tests\ZServer.Tests.csproj", "{21E64A88-5B3A-4C79-AC98-9A9A6F8D76B2}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZServer.Host.Tests", "src\ZServer.Host.Tests\ZServer.Host.Tests.csproj", "{B0BDE1C8-34EC-4F4B-9A00-1D7E0B4C5C22}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap.Source.Postgre", "src\ZMap.Source.Postgre\ZMap.Source.Postgre.csproj", "{D1C075ED-9ED9-411C-9287-D8D1BCC58F02}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZServer.Interfaces", "src\ZServer.Interfaces\ZServer.Interfaces.csproj", "{AA7FD653-6B54-48B5-BB35-2E952A6136BA}"
@@ -34,11 +36,9 @@ ProjectSection(SolutionItems) = preProject
 	maxboxstyle.json = maxboxstyle.json
 	package.props = package.props
 	LICENSE.txt = LICENSE.txt
-	build_api_win.sh = build_api_win.sh
 	version.props = version.props
 	docker-entrypoint.sh = docker-entrypoint.sh
 	ci.yml = .github/workflows/docker-image.yml
-	design.md = design.md
 	docs\ZServer使用文档.md = docs\ZServer使用文档.md
 	AGENTS.md = AGENTS.md
 	release.md = release.md
@@ -54,6 +54,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Console", "src\Console\Cons
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap", "src\ZMap\ZMap.csproj", "{E5402808-6954-4453-B05B-06F5C6C6FAF6}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap.Engine", "src\ZMap.Engine\ZMap.Engine.csproj", "{6B6E5B1E-7F2F-4B5D-9A2B-6D6B3B5C9C11}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap.Configuration", "src\ZMap.Configuration\ZMap.Configuration.csproj", "{3C6E9A52-7B1D-4F0E-9A44-2D8C5E1F7B90}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap.Source.ShapeFile", "src\ZMap.Source.ShapeFile\ZMap.Source.ShapeFile.csproj", "{FC7D2417-2364-478E-8949-5015A716B9B6}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap.TileGrid", "src\ZMap.TileGrid\ZMap.TileGrid.csproj", "{ABD0647E-3C06-4042-A0E6-8CD23B064273}"
@@ -68,10 +72,24 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZServer.Silo", "src\ZServer
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap.Source.CloudOptimizedGeoTIFF", "src\ZMap.Source.CloudOptimizedGeoTIFF\ZMap.Source.CloudOptimizedGeoTIFF.csproj", "{5C8280BB-CECD-4F0B-9C6C-F8FD9A07C6FA}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZMap.Source.Wmts", "src\ZMap.Source.Wmts\ZMap.Source.Wmts.csproj", "{D4F5A6B7-8C9D-4E0F-A1B2-3C4D5E6F7A8B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZServer.Hosting", "src\ZServer.Hosting\ZServer.Hosting.csproj", "{07C59DF5-E901-45D9-A7EE-0B63E6AA5318}"
+EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "docs", "docs", "{DEAEFB48-D6E9-4F6D-8A30-21EED545BEBF}"
 	ProjectSection(SolutionItems) = preProject
-		docs\V2升级与运维指南.md = docs\V2升级与运维指南.md
 		docs\ZServer使用文档.md = docs\ZServer使用文档.md
+		docs\source-security.md = docs\source-security.md
+		docs\wms-scale.md = docs\wms-scale.md
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "v2", "v2", "{912F961D-3A4C-4455-9067-2272E82360CD}"
+	ProjectSection(SolutionItems) = preProject
+		v2\模型设计.md = v2\模型设计.md
+		v2\样式模型详细设计.md = v2\样式模型详细设计.md
+		v2\v2升级与运维指南.md = v2\v2升级与运维指南.md
+		v2\样式模型实现偏差修复PRD.md = v2\样式模型实现偏差修复PRD.md
+		v2\ZServer完整使用文档.md = v2\ZServer完整使用文档.md
 	EndProjectSection
 EndProject
 Global
@@ -96,6 +114,10 @@ Global
 		{21E64A88-5B3A-4C79-AC98-9A9A6F8D76B2}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{21E64A88-5B3A-4C79-AC98-9A9A6F8D76B2}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{21E64A88-5B3A-4C79-AC98-9A9A6F8D76B2}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B0BDE1C8-34EC-4F4B-9A00-1D7E0B4C5C22}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B0BDE1C8-34EC-4F4B-9A00-1D7E0B4C5C22}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B0BDE1C8-34EC-4F4B-9A00-1D7E0B4C5C22}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B0BDE1C8-34EC-4F4B-9A00-1D7E0B4C5C22}.Release|Any CPU.Build.0 = Release|Any CPU
 		{D1C075ED-9ED9-411C-9287-D8D1BCC58F02}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{D1C075ED-9ED9-411C-9287-D8D1BCC58F02}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{D1C075ED-9ED9-411C-9287-D8D1BCC58F02}.Release|Any CPU.ActiveCfg = Release|Any CPU
@@ -120,6 +142,14 @@ Global
 		{E5402808-6954-4453-B05B-06F5C6C6FAF6}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E5402808-6954-4453-B05B-06F5C6C6FAF6}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E5402808-6954-4453-B05B-06F5C6C6FAF6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6B6E5B1E-7F2F-4B5D-9A2B-6D6B3B5C9C11}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6B6E5B1E-7F2F-4B5D-9A2B-6D6B3B5C9C11}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6B6E5B1E-7F2F-4B5D-9A2B-6D6B3B5C9C11}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6B6E5B1E-7F2F-4B5D-9A2B-6D6B3B5C9C11}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3C6E9A52-7B1D-4F0E-9A44-2D8C5E1F7B90}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3C6E9A52-7B1D-4F0E-9A44-2D8C5E1F7B90}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3C6E9A52-7B1D-4F0E-9A44-2D8C5E1F7B90}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3C6E9A52-7B1D-4F0E-9A44-2D8C5E1F7B90}.Release|Any CPU.Build.0 = Release|Any CPU
 		{FC7D2417-2364-478E-8949-5015A716B9B6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{FC7D2417-2364-478E-8949-5015A716B9B6}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{FC7D2417-2364-478E-8949-5015A716B9B6}.Release|Any CPU.ActiveCfg = Release|Any CPU
@@ -148,6 +178,14 @@ Global
 		{5C8280BB-CECD-4F0B-9C6C-F8FD9A07C6FA}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{5C8280BB-CECD-4F0B-9C6C-F8FD9A07C6FA}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{5C8280BB-CECD-4F0B-9C6C-F8FD9A07C6FA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D4F5A6B7-8C9D-4E0F-A1B2-3C4D5E6F7A8B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D4F5A6B7-8C9D-4E0F-A1B2-3C4D5E6F7A8B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D4F5A6B7-8C9D-4E0F-A1B2-3C4D5E6F7A8B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D4F5A6B7-8C9D-4E0F-A1B2-3C4D5E6F7A8B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{07C59DF5-E901-45D9-A7EE-0B63E6AA5318}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{07C59DF5-E901-45D9-A7EE-0B63E6AA5318}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{07C59DF5-E901-45D9-A7EE-0B63E6AA5318}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{07C59DF5-E901-45D9-A7EE-0B63E6AA5318}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -158,5 +196,6 @@ Global
 	GlobalSection(NestedProjects) = preSolution
 		{96C14D21-F91B-402C-83E8-6FB2EE6CF1C0} = {44681F77-41A1-459F-90F6-D889634E66C6}
 		{53BE5EDF-08CC-47AB-9873-55435E6922C8} = {44681F77-41A1-459F-90F6-D889634E66C6}
+		{912F961D-3A4C-4455-9067-2272E82360CD} = {DEAEFB48-D6E9-4F6D-8A30-21EED545BEBF}
 	EndGlobalSection
 EndGlobal

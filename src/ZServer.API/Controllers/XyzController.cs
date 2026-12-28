@@ -1,41 +1,29 @@
-using System;
-using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
-using Orleans;
-using ZMap;
-using ZMap.Infrastructure;
-using ZServer.Interfaces.WMTS;
+using ZServer.API.Handlers;
+using ZServer.Protocol;
 
 namespace ZServer.API.Controllers;
 
-/// <summary>
-/// WMS 服务
-/// </summary>
-/// <param name="clusterClient"></param>
-/// <param name="logger"></param>
+/// <summary>XYZ 瓦片服务入口，将路径参数转换为 WMTS 瓦片请求。</summary>
 [ApiController]
 [Route("[controller]")]
 [Authorize(Policy = "default")]
 [Microsoft.AspNetCore.Components.Route("[controller]")]
-public class XyzController(ILogger<XyzController> logger, IClusterClient clusterClient)
-    : ControllerBase
+public class XyzController(TileDispatcher tileDispatcher) : ControllerBase
 {
-    /// <summary>
-    /// 90% xyz 都是默认 3857
-    /// </summary>
-    /// <param name="layers"></param>
-    /// <param name="x"></param>
-    /// <param name="y"></param>
-    /// <param name="z"></param>
-    /// <param name="filter"></param>
-    /// <param name="format"></param>
-    /// <param name="tileMatrixSet"></param>
-    /// <param name="style"></param>
-    /// <param name="bordered"></param>
+    /// <summary>按 XYZ 行列号和级别请求瓦片。</summary>
+    /// <param name="layers">图层目标。</param>
+    /// <param name="x">瓦片列号。</param>
+    /// <param name="y">瓦片行号。</param>
+    /// <param name="z">瓦片矩阵和级别。</param>
+    /// <param name="filter">请求过滤。</param>
+    /// <param name="format">输出格式。</param>
+    /// <param name="tileMatrixSet">坐标系编号，默认 3857。</param>
+    /// <param name="style">样式列表。</param>
+    /// <param name="bordered">是否绘制边框。</param>
     [HttpGet("{layers}")]
     public async Task GetAsync([FromRoute, Required, StringLength(100)] string layers,
         [FromQuery] int x, [FromQuery] int y, [FromQuery, StringLength(100)] string z,
@@ -46,43 +34,20 @@ public class XyzController(ILogger<XyzController> logger, IClusterClient cluster
     {
         var callerIdentity = await CallerContext.CaptureAsync(HttpContext);
         using var caller = CallerContext.Begin(callerIdentity);
-        var cancellationToken = HttpContext.RequestAborted;
-        try
+        // XYZ 是瓦片请求的另一种参数表达方式，统一转换为 WMTS 瓦片请求。
+        var request = new WmtsGetTileRequest
         {
-            tileMatrixSet = $"EPSG:{tileMatrixSet}";
-            var tileMatrix = z;
-            var tileCol = x;
-            var tileRow = y;
-            // 别名（png8/jpg/mode=8bit）先规范化，使同一个瓦片落到同一个 grain 和缓存路径。
-            if (ImageFormats.TryNormalize(format, out var normalizedFormat))
-            {
-                format = normalizedFormat;
-            }
-
-            var tuple = Utility.GetWmtsPath(layers, filter, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
-                bordered, style);
-
-            logger.LogDebug(
-                "[{TraceIdentifier}] Request wmts service {TileMatrix} {TileMatrixSet}  {TileCol}  {TileRow}",
-                HttpContext.TraceIdentifier, tileMatrix, tileMatrixSet, tileCol, tileRow);
-
-            // 同一个 Grid 使用同一个对象进行管理， 保证缓存文件在同一个 Silo 目录下
-            var grain = clusterClient.GetGrain<IWMTSGrain>(tuple.IntervalPath);
-
-            var result =
-                await grain.GetTileAsync(layers, style, format, tileMatrixSet, tileMatrix, tileRow, tileCol,
-                    filter,
-                    new Dictionary<string, object>
-                    {
-                        { Defaults.TraceIdentifier, HttpContext.TraceIdentifier },
-                        { "Bordered", bordered }
-                    }, cancellationToken);
-
-            await HttpContext.WriteZServerResponseAsync(result);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            logger.LogDebug("[{TraceIdentifier}] 请求已取消", HttpContext.TraceIdentifier);
-        }
+            Layers = layers,
+            Styles = style,
+            Format = format,
+            TileMatrixSet = $"EPSG:{tileMatrixSet}",
+            TileMatrix = z,
+            TileRow = y,
+            TileCol = x,
+            Filter = filter,
+            Bordered = bordered,
+            TraceIdentifier = HttpContext.TraceIdentifier
+        };
+        await tileDispatcher.HandleAsync(HttpContext, request, HttpContext.RequestAborted);
     }
 }

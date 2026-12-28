@@ -96,6 +96,40 @@ public class PostgreBaseSqlCacheTests
         Assert.Throws<ArgumentException>(() => source.CombineFilter("SELECT 1 WHERE true", """{"field":"id OR true","operator":"Equal","value":1}"""));
     }
 
+    /// <summary>请求过滤的字段白名单同时约束 SQL 编译路径。</summary>
+    [Fact]
+    public void RequestFilterHonorsAllowedFields()
+    {
+        var source = new PostgreSource("Host=localhost") { Table = "roads" };
+        var filter = """{"field":"secret","operator":"Equal","value":"x"}""";
+
+        Assert.Throws<ArgumentException>(() => source.GetRequestSql(filter,
+            new Dictionary<string, object>(), new HashSet<string>(StringComparer.Ordinal) { "name" }));
+
+        var sql = source.GetRequestSql("""{"field":"name","operator":"Equal","value":"x"}""",
+            new Dictionary<string, object>(), new HashSet<string>(StringComparer.Ordinal) { "name" });
+        Assert.Contains("name = @filter0", sql);
+    }
+
+    /// <summary>最大要素数在数据库端以参数化 LIMIT 限制，避免读取多余行。</summary>
+    [Fact]
+    public void MaxFeaturesAppendsParameterizedLimit()
+    {
+        var source = new PostgreSource("Host=localhost") { Table = "roads" };
+        var parameters = new Dictionary<string, object>();
+        var sql = source.GetRequestSql(null, parameters, null, 25);
+        Assert.EndsWith(" LIMIT @MaxFeatures", sql);
+        Assert.Equal(25, parameters["MaxFeatures"]);
+
+        var filtered = new Dictionary<string, object>();
+        sql = source.GetRequestSql("""{"field":"id","operator":"Equal","value":1}""", filtered, null, 10);
+        Assert.EndsWith(" LIMIT @MaxFeatures", sql);
+        Assert.Equal(10, filtered["MaxFeatures"]);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            source.GetRequestSql(null, new Dictionary<string, object>(), null, 0));
+    }
+
     /// <summary>克隆后的字段集合互不影响。</summary>
     [Fact]
     public void CloneHasIndependentProperties()

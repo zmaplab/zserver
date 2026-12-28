@@ -3,12 +3,13 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using ZMap.DynamicCompiler;
+using ZMap.Engine.Runtime;
 using ZMap.Infrastructure;
 using ZMap.Source.ShapeFile;
-using ZServer.Model;
-using ZServer.Runtime;
+using ZMap.Configuration;
 using ZServer.Secrets;
 using ZServer.Store;
+using ZServer.Tests.Shared;
 
 namespace ZServer.Tests;
 
@@ -26,7 +27,7 @@ public class LayerGroupStoreTests
             var group = snapshot.Groups["berlin_group"];
             var layer = group.Layers.Single(item => item.Name == "berlin_db");
             Assert.Equal("berlin_db", layer.DataBinding.SourceId);
-            Assert.True(string.IsNullOrEmpty(layer.DataBinding.LegacyFixedFilter));
+        Assert.True(string.IsNullOrEmpty(layer.DataBinding.FixedFilter));
             return ValueTask.CompletedTask;
         });
     }
@@ -66,7 +67,7 @@ public class LayerGroupStoreTests
     {
         CSharpDynamicCompiler.Load<NatashaDynamicCompiler>();
         var files = new FileJsonStoreProvider("layers.json", NullLogger<FileJsonStoreProvider>.Instance);
-        var configurations = await new BaseTests.TestFileConfigurationProvider(files).GetConfigurationAsync();
+        var configurations = await new TestConfigurationProvider(files).GetConfigurationAsync();
         var store = new ConfigurationModelStore([new ShapeFileSourceProvider()], new EnvironmentSecretResolver());
         var model = await store.BuildAsync(configurations);
         return new RuntimeSnapshotBuilder().Build(model, 1);

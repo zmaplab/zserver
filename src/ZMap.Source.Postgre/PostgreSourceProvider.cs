@@ -5,10 +5,8 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using NetTopologySuite.Geometries;
 using ZMap.Infrastructure;
 using ZMap.Model;
-using ZMap.Source;
 
 namespace ZMap.Source.Postgre;
 
@@ -22,7 +20,8 @@ namespace ZMap.Source.Postgre;
 public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvider, IDisposable
 {
     private Dictionary<string, PostgreSource> _prototypes = new(StringComparer.Ordinal);
-    private readonly object _sync = new();
+    private readonly PostgreSource.SharedPools _pools = new();
+    private readonly Lock _sync = new();
     private int _disposed;
 
     /// <summary>
@@ -30,22 +29,41 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
     /// </summary>
     public string ProviderId => "postgis";
 
+    /// <summary>兼容配置中的 PostgreSQL 别名。</summary>
+    public IReadOnlyCollection<string> Aliases => ["postgresql"];
+
     /// <summary>
     /// 数据读取形态。
     /// </summary>
     public SourceDataKind DataKind => SourceDataKind.Vector;
+
+    /// <summary>配置存储类型。</summary>
+    public SourceStorageKind StorageKind => SourceStorageKind.Database;
 
     /// <summary>PostGIS Reader 支持编译受控 JSON 请求过滤。</summary>
     public bool SupportsRequestFilter => true;
 
     /// <summary>验证 PostGIS 请求过滤语法，不连接数据库。</summary>
     /// <param name="filter">非空 JSON 过滤。</param>
-    /// <exception cref="ArgumentException">过滤结构或复杂度不受支持。</exception>
-    /// <exception cref="Newtonsoft.Json.JsonException">过滤不是合法 JSON。</exception>
+    /// <exception cref="ArgumentException">过滤不是合法 JSON、结构或复杂度不受支持。</exception>
     public void ValidateRequestFilter(string filter) => PostgreSource.ValidateFilterExpression(filter);
 
+    /// <summary>按发现字段可读性和图层白名单验证请求过滤。</summary>
+    /// <param name="filter">非空过滤表达式。</param>
+    /// <param name="info">候选阶段发现的字段元数据。</param>
+    /// <param name="allowedFields">图层字段白名单；为空表示不额外缩小字段集合。</param>
+    public void ValidateRequestFilter(string filter, SourceInfo info, IReadOnlySet<string> allowedFields = null)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        var fields = info.Fields.Where(field => field.Readable &&
+                (allowedFields == null || allowedFields.Count == 0 || allowedFields.Contains(field.Name)))
+            .Select(field => field.Name)
+            .ToHashSet(StringComparer.Ordinal);
+        PostgreSource.ValidateFilterExpression(filter, fields);
+    }
+
     /// <summary>PostGIS 支持受限且参数化的旧固定过滤。</summary>
-    public bool SupportsLegacyFixedFilter => true;
+    public bool SupportsFixedFilter => true;
 
     /// <summary>PostGIS 数据集支持在发现和读取时约束 ID 与属性列。</summary>
     public bool SupportsSourceProperties => true;
@@ -55,7 +73,7 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
     /// <param name="info">已发现的数据源字段和权限。</param>
     /// <exception cref="ArgumentNullException">元数据为 null。</exception>
     /// <exception cref="ArgumentException">过滤语法不受支持或字段不可读。</exception>
-    public void ValidateLegacyFixedFilter(string filter, SourceInfo info)
+    public void ValidateFixedFilter(string filter, SourceInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
         using var source = new PostgreSource("validation") { Table = "validation", Geometry = "geom", Where = filter };
@@ -77,10 +95,15 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
     public async Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
         CancellationToken cancellationToken)
     {
-        var source = CreateSource(definition, context, null);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(PostgreSourceProvider));
+        }
+
+        var source = CreateSource(definition, context, null, _pools);
         try
         {
-            var metadata = await source.DiscoverMetadataAsync(cancellationToken);
+            var metadata = (await ResolveMetadataAsync([source], cancellationToken))[0];
             AddPrototype(definition.Id, source);
             return new SourceInfo
             {
@@ -108,6 +131,11 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
         ArgumentNullException.ThrowIfNull(requests);
         if (requests.Count == 0)
             throw new ArgumentException("PostGIS discovery batch cannot be empty.", nameof(requests));
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(PostgreSourceProvider));
+        }
+
         var sources = new List<PostgreSource>(requests.Count);
         try
         {
@@ -120,9 +148,9 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
                     !ids.Add(request.SourceId))
                     throw new ArgumentException("Batch source identifiers must be unique and match their definitions.",
                         nameof(requests));
-                sources.Add(CreateSource(request.Definition, request.Context, null));
+                sources.Add(CreateSource(request.Definition, request.Context, null, _pools));
             }
-            var metadata = await PostgreSource.DiscoverBatchMetadataAsync(sources, cancellationToken);
+            var metadata = await ResolveMetadataAsync(sources, cancellationToken);
             var result = new Dictionary<string, SourceInfo>(StringComparer.Ordinal);
             for (var index = 0; index < requests.Count; index++)
             {
@@ -228,14 +256,21 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
             return;
         }
 
-        lock (_sync)
+        try
         {
-            foreach (var prototype in _prototypes.Values)
+            lock (_sync)
             {
-                prototype.Dispose();
-            }
+                foreach (var prototype in _prototypes.Values)
+                {
+                    prototype.Dispose();
+                }
 
-            _prototypes.Clear();
+                _prototypes.Clear();
+            }
+        }
+        finally
+        {
+            _pools.Release();
         }
     }
 
@@ -258,13 +293,109 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
         }
     }
 
+    private static async Task<PostgreSourceMetadata[]> ResolveMetadataAsync(
+        IReadOnlyList<PostgreSource> sources, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (sources.Count == 0)
+            throw new ArgumentException("PostgreSQL discovery batch cannot be empty.", nameof(sources));
+
+        var first = sources[0];
+        for (var index = 0; index < sources.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var source = sources[index];
+            if (source == null || source.ConnectionString != first.ConnectionString ||
+                source.ProfileId != first.ProfileId)
+                throw new ArgumentException("PostgreSQL discovery batch must use one connection profile.",
+                    nameof(sources));
+            try
+            {
+                source.ValidateDefinition(true);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new DatasetValidationException(index, exception.ParamName ?? "source",
+                    "Dataset definition is invalid.");
+            }
+        }
+
+        var result = new PostgreSourceMetadata[sources.Count];
+        var missingByKey = new Dictionary<PostgreDiscoveryCache.Key, (PostgreSource Source, List<int> Indexes)>();
+        for (var index = 0; index < sources.Count; index++)
+        {
+            var source = sources[index];
+            var key = PostgreDiscoveryCache.CreateKey(source);
+            if (PostgreDiscoveryCache.TryGet(key, out var cached))
+            {
+                ValidateDiscoveredMetadata(source, cached, index);
+                result[index] = cached;
+                continue;
+            }
+
+            if (missingByKey.TryGetValue(key, out var existing))
+            {
+                existing.Indexes.Add(index);
+            }
+            else
+            {
+                missingByKey.Add(key, (source, [index]));
+            }
+        }
+
+        if (missingByKey.Count == 0)
+        {
+            return result;
+        }
+
+        var keys = missingByKey.Keys.ToList();
+        var missingSources = keys.Select(key => missingByKey[key].Source).ToList();
+        ImmutableArray<PostgreSourceMetadata> discovered;
+        try
+        {
+            discovered = await PostgreSource.DiscoverBatchMetadataAsync(missingSources, cancellationToken);
+        }
+        catch (DatasetValidationException exception)
+        {
+            var originalIndex = exception.DatasetIndex >= 0 && exception.DatasetIndex < keys.Count
+                ? missingByKey[keys[exception.DatasetIndex]].Indexes[0]
+                : 0;
+            throw new DatasetValidationException(originalIndex, exception.ParamName, exception.Message);
+        }
+
+        for (var index = 0; index < keys.Count; index++)
+        {
+            var metadata = discovered[index];
+            var entry = missingByKey[keys[index]];
+            PostgreDiscoveryCache.Set(keys[index], metadata);
+            foreach (var originalIndex in entry.Indexes)
+            {
+                ValidateDiscoveredMetadata(sources[originalIndex], metadata, originalIndex);
+                result[originalIndex] = metadata;
+            }
+        }
+
+        return result;
+    }
+
+    private static void ValidateDiscoveredMetadata(PostgreSource source, PostgreSourceMetadata metadata, int index)
+    {
+        var fields = new Dictionary<string, (string Type, bool Readable)>(
+            metadata.Fields.Length, StringComparer.Ordinal);
+        foreach (var field in metadata.Fields)
+            fields[field.Name] = (field.Type, field.Readable);
+        source.ValidateDatasetFields(fields, index, validateFixedFilter: true);
+    }
+
     /// <summary>按数据库定义创建请求隔离的数据源原型，保留列限制。</summary>
     /// <param name="definition">数据库数据源定义。</param>
     /// <param name="context">已解析的连接上下文。</param>
     /// <param name="info">已发现元数据；发现阶段可为空。</param>
+    /// <param name="pools">同一 Provider 共享的连接池作用域；为 null 时创建独立池。</param>
     /// <returns>调用方负责释放的 PostGIS 数据源。</returns>
     /// <exception cref="ArgumentException">定义或连接上下文无效。</exception>
-    internal static PostgreSource CreateSource(SourceDefinition definition, SourceOpenContext context, SourceInfo info)
+    internal static PostgreSource CreateSource(SourceDefinition definition, SourceOpenContext context, SourceInfo info,
+        PostgreSource.SharedPools pools = null)
     {
         if (definition is not DatabaseSourceDefinition database)
         {
@@ -281,16 +412,22 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
                     database.TableOrView.Contains('.', StringComparison.Ordinal)
             ? database.TableOrView
             : database.Schema + "." + database.TableOrView;
-        return new PostgreSource(context.Connection.ConnectionString)
-        {
-            ProfileId = context.Connection.Identity,
-            Name = database.Name,
-            Table = table,
-            Geometry = database.GeometryColumn ?? "geom",
-            Id = database.IdColumn,
-            Properties = database.Properties.IsDefaultOrEmpty ? null : database.Properties.ToHashSet(StringComparer.Ordinal),
-            Srid = info?.Srid ?? database.SourceSrid ?? 0
-        };
+        var source = pools == null
+            ? new PostgreSource(context.Connection.ConnectionString)
+            : new PostgreSource(context.Connection.ConnectionString, pools);
+        source.ProfileId = context.Connection.Identity;
+        source.Name = database.Name;
+        source.Table = table;
+        source.Geometry = database.GeometryColumn ?? "geom";
+        source.Id = database.IdColumn;
+        source.Properties = database.Properties.IsDefaultOrEmpty
+            ? null
+            : database.Properties.ToHashSet(StringComparer.Ordinal);
+        source.Srid = info?.Srid ?? database.SourceSrid ?? 0;
+        source.OverlapOperator = string.IsNullOrWhiteSpace(database.OverlapOperator)
+            ? "&&"
+            : database.OverlapOperator;
+        return source;
     }
 
     private sealed class PostgreVectorReader : IVectorReader
@@ -322,9 +459,9 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
             {
                 throw new NotSupportedException("PostGIS request ordering is not supported in the first version.");
             }
-            if (!string.IsNullOrWhiteSpace(request.LegacyFixedFilter))
+            if (!string.IsNullOrWhiteSpace(request.FixedFilter))
             {
-                _source.Where = request.LegacyFixedFilter;
+                _source.Where = request.FixedFilter;
                 _source.ValidateDefinition(true);
             }
 
@@ -338,7 +475,16 @@ public sealed class PostgreSourceProvider : ISourceProvider, IBatchSourceProvide
 
             var token = timeout?.Token ?? cancellationToken;
             var count = 0;
-            await foreach (var feature in _source.GetFeaturesAsync(request.Extent.ToEnvelope(), request.Filter, token))
+            var readableFields = Info.Fields.Where(field => field.Readable)
+                .Select(field => field.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            if (!request.AllowedFilterFields.IsDefaultOrEmpty)
+            {
+                readableFields.IntersectWith(request.AllowedFilterFields);
+            }
+
+            await foreach (var feature in _source.GetFeaturesAsync(request.Extent.ToEnvelope(), request.Filter,
+                               token, readableFields, request.MaxFeatures))
             {
                 if (request.MaxFeatures is > 0 && count >= request.MaxFeatures.Value)
                 {

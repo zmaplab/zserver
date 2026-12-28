@@ -1,11 +1,12 @@
 using System;
-using System.Collections.Immutable;
 using System.Threading.Tasks;
 using System.Threading;
 using NetTopologySuite.Geometries;
 using SkiaSharp;
 using Xunit;
 using ZMap;
+using ZMap.Engine.Rendering;
+using ZMap.Engine.Runtime;
 using ZMap.Infrastructure;
 using ZMap.Model;
 using ZMap.Rendering;
@@ -14,8 +15,6 @@ using ZMap.Runtime;
 using ZMap.Source;
 using ZMap.Style;
 using ZMap.TileGrid;
-using ZServer.Rendering;
-using ZServer.Runtime;
 
 namespace ZServer.Tests;
 
@@ -30,8 +29,8 @@ public class RasterReprojectionTests
         var viewport = sourceExtent.Transform(4326, 3857);
         var backend = new SkiaImageRenderBackend();
         using var target = backend.CreateTarget(new RenderTargetDescriptor(32, 200,
-            new ModelExtent(viewport.MinX, viewport.MinY, viewport.MaxX, viewport.MaxY), 3857,
-            "image/png", true, null, 1));
+            new ModelExtent(viewport.MinX, viewport.MinY, viewport.MaxX, viewport.MaxY),
+            true, null));
         var pixels = new byte[80 * 4];
         for (var row = 0; row < 80; row++)
         {
@@ -41,7 +40,7 @@ public class RasterReprojectionTests
         var projected = Assert.IsAssignableFrom<IProjectedRasterTarget>(target);
         projected.DrawProjectedRaster(sourceExtent, CoordinateReferenceSystem.Get(4326),
             CoordinateReferenceSystem.Get(3857), new ImageData(pixels, ImageDataType.Pixels, 1, 80),
-            new RasterSymbolizer(), new ExpressionContext(), CancellationToken.None);
+            new EvaluatedRasterSymbolizer(1, 0, 0, 1, 0, 0), CancellationToken.None);
         using var stream = target.Encode("image/png", false, CancellationToken.None);
         using var bitmap = SKBitmap.Decode(stream);
         Assert.NotNull(bitmap);
@@ -63,7 +62,7 @@ public class RasterReprojectionTests
         var sourceExtent = viewport.Transform(4326, 3857);
         var backend = new SkiaImageRenderBackend();
         using var target = backend.CreateTarget(new RenderTargetDescriptor(32, 200,
-            new ModelExtent(0, 0, 10, 80), 4326, "image/png", true, null, 1));
+            new ModelExtent(0, 0, 10, 80), true, null));
         var pixels = new byte[80 * 4];
         for (var row = 0; row < 80; row++)
         {
@@ -72,7 +71,7 @@ public class RasterReprojectionTests
         }
         ((IProjectedRasterTarget)target).DrawProjectedRaster(sourceExtent, CoordinateReferenceSystem.Get(3857),
             CoordinateReferenceSystem.Get(4326), new ImageData(pixels, ImageDataType.Pixels, 1, 80),
-            new RasterSymbolizer(), new ExpressionContext(), CancellationToken.None);
+            new EvaluatedRasterSymbolizer(1, 0, 0, 1, 0, 0), CancellationToken.None);
         using var stream = target.Encode("image/png", false, CancellationToken.None);
         using var bitmap = SKBitmap.Decode(stream);
         const int outputY = 100;
@@ -91,17 +90,17 @@ public class RasterReprojectionTests
         var viewport = source.Transform(4326, 3857);
         var backend = new SkiaImageRenderBackend();
         using var target = backend.CreateTarget(new RenderTargetDescriptor(32, 200,
-            new ModelExtent(viewport.MinX, viewport.MinY, viewport.MaxX, viewport.MaxY), 3857,
-            "image/png", true, null, 1));
+            new ModelExtent(viewport.MinX, viewport.MinY, viewport.MaxX, viewport.MaxY),
+            true, null));
         var projected = (IProjectedRasterTarget)target;
         var sourceCrs = CoordinateReferenceSystem.Get(4326);
         var targetCrs = CoordinateReferenceSystem.Get(3857);
         projected.DrawProjectedRaster(new Envelope(0, 5, 0, 80), sourceCrs, targetCrs,
             new ImageData(new byte[] { 255, 0, 0, 255 }, ImageDataType.Pixels, 1, 1),
-            new RasterSymbolizer(), new ExpressionContext(), CancellationToken.None);
+            new EvaluatedRasterSymbolizer(1, 0, 0, 1, 0, 0), CancellationToken.None);
         projected.DrawProjectedRaster(new Envelope(5, 10, 0, 80), sourceCrs, targetCrs,
             new ImageData(new byte[] { 0, 255, 0, 255 }, ImageDataType.Pixels, 1, 1),
-            new RasterSymbolizer(), new ExpressionContext(), CancellationToken.None);
+            new EvaluatedRasterSymbolizer(1, 0, 0, 1, 0, 0), CancellationToken.None);
         using var stream = target.Encode("image/png", false, CancellationToken.None);
         using var bitmap = SKBitmap.Decode(stream);
         Assert.Equal(SKColors.Red, bitmap.GetPixel(15, 100));
@@ -114,14 +113,14 @@ public class RasterReprojectionTests
     {
         var backend = new SkiaImageRenderBackend();
         using var target = backend.CreateTarget(new RenderTargetDescriptor(4, 4, new ModelExtent(0, 0, 1, 1),
-            3857, "image/png", true, null, 1));
+            true, null));
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         Assert.Throws<OperationCanceledException>(() =>
             ((IProjectedRasterTarget)target).DrawProjectedRaster(new Envelope(0, 1, 0, 1),
                 CoordinateReferenceSystem.Get(4326), CoordinateReferenceSystem.Get(3857),
                 new ImageData(new byte[] { 255, 0, 0, 255 }, ImageDataType.Pixels, 1, 1),
-                new RasterSymbolizer(), new ExpressionContext(), cancellation.Token));
+                new EvaluatedRasterSymbolizer(1, 0, 0, 1, 0, 0), cancellation.Token));
     }
 
     /// <summary>瓦片经完整渲染服务时按源网格读取并按像素投影到高纬度输出。</summary>
@@ -144,12 +143,8 @@ public class RasterReprojectionTests
             new FileSourceDefinition { Id = "gradient", Name = "gradient", Uri = "synthetic" },
             SourceOpenContext.ForFiles(), info, provider);
         var request = new RenderRequest([new RuntimeLayerSelection(layer, sheet, null, 0)], 1,
-            new Viewport { Width = 32, Height = 200, Extent = viewport, Transparent = true },
-            3857, new Zoom(1, ZoomUnits.Scale), "image/png", true, null, 1,
-            ImmutableDictionary<string, object>.Empty, CancellationToken.None)
-        {
-            Tile = new TileRenderAddress("output-grid", "output-matrix", 7, 9)
-        };
+            new Viewport { Width = 32, Height = 200, Extent = viewport },
+            3857, new Zoom(1, ZoomUnits.Scale), "image/png", true, null, CancellationToken.None);
         await using var output = await new RenderService(new SkiaImageRenderBackend())
             .RenderAsync(request);
         using var bitmap = SKBitmap.Decode(output);
@@ -182,9 +177,8 @@ public class RasterReprojectionTests
             new FileSourceDefinition { Id = "gradient", Name = "gradient", Uri = "synthetic" },
             SourceOpenContext.ForFiles(), info, provider);
         var request = new RenderRequest([new RuntimeLayerSelection(layer, sheet, null, 0)], 1,
-            new Viewport { Width = 32, Height = 200, Extent = viewport, Transparent = true },
-            3857, new Zoom(1, ZoomUnits.Scale), "image/png", true, null, 1,
-            ImmutableDictionary<string, object>.Empty, CancellationToken.None);
+            new Viewport { Width = 32, Height = 200, Extent = viewport },
+            3857, new Zoom(1, ZoomUnits.Scale), "image/png", true, null, CancellationToken.None);
         await using var output = await new RenderService(new SkiaImageRenderBackend())
             .RenderAsync(request);
         using var bitmap = SKBitmap.Decode(output);

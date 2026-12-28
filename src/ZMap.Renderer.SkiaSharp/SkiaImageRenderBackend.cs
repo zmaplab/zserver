@@ -1,8 +1,6 @@
 using System;
-using System.IO;
-using System.Threading;
-using NetTopologySuite.Geometries;
 using ZMap.Infrastructure;
+using ZMap.Renderer.SkiaSharp.Internal;
 using ZMap.Rendering;
 using ZMap.Source;
 using ZMap.Style;
@@ -27,6 +25,24 @@ public sealed class SkiaImageRenderBackend : IImageRenderBackend
                (!transparent || Capabilities.SupportsTransparentBackground(format));
     }
 
+    /// <summary>判断 Skia 是否实现指定具体符号器的绘制。</summary>
+    /// <param name="symbolizer">非空待检查符号器。</param>
+    /// <returns>类型受支持时为 true；自定义或 Sprite 类型返回 false。</returns>
+    public bool SupportsSymbolizer(Symbolizer symbolizer)
+    {
+        return SkiaSymbolizerCatalog.Supports(symbolizer);
+    }
+
+    /// <summary>拒绝 Skia 当前明确不支持的静态效果和资源配置。</summary>
+    /// <param name="symbolizer">待检查符号器。</param>
+    /// <param name="resourcePolicy">本地资源允许根目录。</param>
+    /// <param name="reason">安全的失败原因。</param>
+    /// <returns>静态配置可以发布时为 true。</returns>
+    public bool ValidateSymbolizer(Symbolizer symbolizer, SourceFilePolicy resourcePolicy, out string reason)
+    {
+        return SkiaSymbolizerCatalog.Validate(symbolizer, resourcePolicy, out reason);
+    }
+
     /// <summary>创建请求独占 Skia 目标。</summary>
     /// <param name="descriptor">非空的输出尺寸、范围和背景描述。</param>
     /// <returns>调用方负责释放的渲染目标。</returns>
@@ -34,20 +50,9 @@ public sealed class SkiaImageRenderBackend : IImageRenderBackend
     public IRenderTarget CreateTarget(RenderTargetDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
-        var viewport = new Viewport
-        {
-            Width = descriptor.Width,
-            Height = descriptor.Height,
-            Extent = new NetTopologySuite.Geometries.Envelope(
-                descriptor.Extent.MinX,
-                descriptor.Extent.MaxX,
-                descriptor.Extent.MinY,
-                descriptor.Extent.MaxY),
-            Transparent = descriptor.Transparent,
-            BackgroundColor = descriptor.BackgroundColor
-        };
         var graphics = new SkiaGraphicsService(descriptor.Width, descriptor.Height,
-            SkiaBackendDefaults.ResolveBackground(viewport));
+            SkiaBackendDefaults.ResolveBackground(descriptor.Transparent, descriptor.BackgroundColor),
+            descriptor.ResourcePolicy, descriptor.SnapshotVersion);
         try
         {
             return new SkiaRenderTarget(graphics, descriptor);
@@ -56,69 +61,6 @@ public sealed class SkiaImageRenderBackend : IImageRenderBackend
         {
             ResourceDisposal.DisposeSafely(graphics);
             throw;
-        }
-    }
-}
-
-/// <summary>请求独占的 Skia 绘制和编码目标。</summary>
-internal sealed class SkiaRenderTarget : IRenderTarget, IProjectedRasterTarget
-{
-    private readonly SkiaGraphicsService _graphics;
-    private readonly NetTopologySuite.Geometries.Envelope _extent;
-    private int _disposed;
-
-    internal SkiaRenderTarget(SkiaGraphicsService graphics, RenderTargetDescriptor descriptor)
-    {
-        _graphics = graphics ?? throw new ArgumentNullException(nameof(graphics));
-        _extent = new NetTopologySuite.Geometries.Envelope(
-            descriptor.Extent.MinX,
-            descriptor.Extent.MaxX,
-            descriptor.Extent.MinY,
-            descriptor.Extent.MaxY);
-    }
-
-    /// <summary>绘制单个矢量几何及其符号器。</summary>
-    /// <param name="geometry">非空待绘制几何。</param>
-    /// <param name="symbolizer">非空且受 Skia 支持的矢量符号器。</param>
-    /// <param name="context">非空样式表达式上下文。</param>
-    /// <param name="cancellationToken">绘制前检查的取消信号。</param>
-    /// <exception cref="ArgumentNullException">几何、符号器或上下文为空。</exception>
-    /// <exception cref="NotSupportedException">符号器不受 Skia 支持。</exception>
-    /// <exception cref="OperationCanceledException">绘制前已取消。</exception>
-    public void Draw(Geometry geometry, Symbolizer symbolizer, ExpressionContext context,
-        CancellationToken cancellationToken)
-    {
-        _graphics.RenderSymbolizer(_extent, geometry, symbolizer, context, cancellationToken);
-    }
-
-    public void DrawRaster(Envelope extent, Envelope geometry, ImageData image, RasterSymbolizer symbolizer,
-        ExpressionContext context, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        _graphics.Render(extent, geometry, image, symbolizer, context, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public void DrawProjectedRaster(Envelope sourceExtent,
-        ProjNet.CoordinateSystems.CoordinateSystem sourceCrs,
-        ProjNet.CoordinateSystems.CoordinateSystem targetCrs, ImageData image, RasterSymbolizer symbolizer,
-        ExpressionContext context, CancellationToken cancellationToken)
-    {
-        _graphics.RenderProjected(_extent, sourceExtent, sourceCrs, targetCrs, image, symbolizer, context,
-            cancellationToken);
-    }
-
-    public Stream Encode(string format, bool bordered, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return _graphics.GetImage(format, bordered, cancellationToken);
-    }
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _graphics.Dispose();
         }
     }
 }

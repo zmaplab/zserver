@@ -30,6 +30,11 @@ public sealed record LayerDefinition
     public bool UsesSyntheticResourceGroup { get; init; }
 
     /// <summary>
+    /// V2 图层独立授权身份；为空时使用图层定义 ID。
+    /// </summary>
+    public string AuthorizationResourceId { get; init; }
+
+    /// <summary>
     /// 数据绑定；不得为 null。
     /// </summary>
     public LayerDataBinding DataBinding { get; init; }
@@ -63,4 +68,52 @@ public sealed record LayerDefinition
     /// 是否启用；停用的图层不参与选择与能力文档。
     /// </summary>
     public bool Enabled { get; init; }
+
+    /// <summary>按图层配置值比较两个图层定义，集合成员按内容比较。</summary>
+    /// <param name="other">待比较的图层定义；可为 null。</param>
+    /// <returns>全部配置值相等时返回 true。</returns>
+    public bool Equals(LayerDefinition other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (other is null) return false;
+
+        return string.Equals(Id, other.Id, StringComparison.Ordinal) &&
+               string.Equals(Name, other.Name, StringComparison.Ordinal) &&
+               string.Equals(ResourceGroupId, other.ResourceGroupId, StringComparison.Ordinal) &&
+               UsesSyntheticResourceGroup == other.UsesSyntheticResourceGroup &&
+               string.Equals(AuthorizationResourceId, other.AuthorizationResourceId, StringComparison.Ordinal) &&
+               EqualityComparer<LayerDataBinding>.Default.Equals(DataBinding, other.DataBinding) &&
+               AvailableStyles.IsDefault == other.AvailableStyles.IsDefault &&
+               AvailableStyles.AsSpan().SequenceEqual(other.AvailableStyles.AsSpan()) &&
+               string.Equals(DefaultStyleSheetId, other.DefaultStyleSheetId, StringComparison.Ordinal) &&
+               EqualityComparer<ModelExtent?>.Default.Equals(Envelope, other.Envelope) &&
+               EqualityComparer<VisibleLimit?>.Default.Equals(VisibleLimit, other.VisibleLimit) &&
+               (Services is null ? other.Services is null :
+                   other.Services is not null && Services.SetEquals(other.Services)) &&
+               Enabled == other.Enabled;
+    }
+
+    /// <summary>按图层配置计算哈希；协议集合的枚举顺序不影响结果。</summary>
+    /// <returns>与值相等比较一致的哈希值。</returns>
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Id, StringComparer.Ordinal);
+        hash.Add(Name, StringComparer.Ordinal);
+        hash.Add(ResourceGroupId, StringComparer.Ordinal);
+        hash.Add(UsesSyntheticResourceGroup);
+        hash.Add(AuthorizationResourceId, StringComparer.Ordinal);
+        hash.Add(DataBinding);
+        hash.Add(AvailableStyles.IsDefault);
+        if (!AvailableStyles.IsDefault)
+            foreach (var styleSheetId in AvailableStyles) hash.Add(styleSheetId, StringComparer.Ordinal);
+        hash.Add(DefaultStyleSheetId, StringComparer.Ordinal);
+        hash.Add(Envelope);
+        hash.Add(VisibleLimit);
+        hash.Add(Services is null);
+        if (Services is not null)
+            foreach (var service in Services.OrderBy(service => service)) hash.Add(service);
+        hash.Add(Enabled);
+        return hash.ToHashCode();
+    }
 }

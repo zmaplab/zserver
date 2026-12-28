@@ -11,18 +11,18 @@ using Newtonsoft.Json.Linq;
 using SkiaSharp;
 using Xunit;
 using ZMap;
-using ZMap.Infrastructure;
+using ZMap.Configuration;
+using ZMap.Engine.Rendering;
+using ZMap.Engine.Runtime;
 using ZMap.Model;
 using ZMap.Permission;
 using ZMap.Rendering;
 using ZMap.Renderer.SkiaSharp;
-using ZMap.Runtime;
 using ZMap.Source;
-using ZMap.Store;
 using ZMap.Style;
 using ZMap.TileGrid;
-using ZServer.Model;
-using ZServer.Rendering;
+using ZServer.Caching;
+using ZServer.Protocol;
 using ZServer.Runtime;
 
 namespace ZServer.Tests;
@@ -36,7 +36,7 @@ public class RuntimeWmtsCapabilitiesTests
     {
         var provider = new FakeProvider();
         var model = CreateModel(provider);
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(model, version, new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
         var backend = new FakeBackend();
@@ -56,7 +56,18 @@ public class RuntimeWmtsCapabilitiesTests
         Assert.Contains("image/png", xml, StringComparison.Ordinal);
         Assert.Contains("EPSG:4326", xml, StringComparison.Ordinal);
         Assert.Contains("<ows:Identifier>0</ows:Identifier>", xml, StringComparison.Ordinal);
-        Assert.Contains(("read", "default"), permission.Calls);
+        var document = XDocument.Parse(xml);
+        var wmts = XNamespace.Get("http://www.opengis.net/wmts/1.0");
+        var ows = XNamespace.Get("http://www.opengis.net/ows/1.1");
+        var layer = Assert.Single(document.Root.Element(wmts + "Contents").Elements(wmts + "Layer"),
+            item => (string)item.Element(ows + "Identifier") == "default:roads");
+        var sourceBounds = Assert.Single(layer.Elements(ows + "BoundingBox"));
+        Assert.Equal("urn:ogc:def:crs:EPSG::4326", (string)sourceBounds.Attribute("crs"));
+        Assert.Equal("0 0", (string)sourceBounds.Element(ows + "LowerCorner"));
+        Assert.Equal("1 1", (string)sourceBounds.Element(ows + "UpperCorner"));
+        var wgs84Bounds = Assert.Single(layer.Elements(ows + "WGS84BoundingBox"));
+        Assert.Equal("0 0", (string)wgs84Bounds.Element(ows + "LowerCorner"));
+        Assert.Equal("1 1", (string)wgs84Bounds.Element(ows + "UpperCorner"));
     }
 
     /// <summary>WMS 和 WMTS 能力文档广告当前图片后端实际支持的格式。</summary>
@@ -66,7 +77,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData(ServiceType.WMTS)]
     public async Task CapabilitiesAdvertiseBackendFormats(ServiceType protocol)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider(), protocol),
                 version, new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -103,7 +114,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task InvalidFormatIsRejectedBeforeSelectionAndCache(ServiceType protocol)
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider, protocol),
                 version, new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -111,18 +122,17 @@ public class RuntimeWmtsCapabilitiesTests
         var render = new RenderService(new SkiaImageRenderBackend());
         var permission = new AllowAllPermissionService();
         var arguments = new Dictionary<string, object>();
+        using var cache = new FileTileCache();
         using var result = protocol == ServiceType.WMS
             ? await new RuntimeWmsRenderService(snapshots, render, permission)
                 .GetMapAsync("roads", "", "EPSG:4326", "0,0,1,1", 64, 64, "image/svg+xml",
                     false, null, null, null, arguments)
-            : await new RuntimeWmtsRenderService(snapshots, render, permission)
+            : await new RuntimeWmtsRenderService(snapshots, render, permission, tileCache: cache)
                 .GetTileAsync("roads", "", "image/svg+xml", "EPSG:4326", "0", 0, 0, null, arguments);
         Assert.Equal("InvalidFormat", result.Code);
         Assert.Empty(permission.Calls);
         Assert.Equal(0, provider.OpenCount);
-        var path = Utility.GetWmtsPath("roads", null, "image/svg+xml", "EPSG:4326", "0", 0, 0,
-            false, "", lease.Snapshot.TileCacheVersion).FullPath;
-        Assert.False(File.Exists(path));
+        Assert.Null(lease.Snapshot.GetResource<TileCacheVersion>());
         if (protocol == ServiceType.WMS)
         {
             using var transparent = await new RuntimeWmsRenderService(snapshots, render, permission)
@@ -145,7 +155,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData("image/jpg", "image/jpeg", new byte[] { 0xff, 0xd8 })]
     public async Task WmsLegacyFormatAliasesEncodeCorrectly(string format, string contentType, byte[] signature)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider(), ServiceType.WMS), version)));
         await snapshots.PublishAsync([]);
         var service = new RuntimeWmsRenderService(snapshots, new RenderService(new SkiaImageRenderBackend()),
@@ -164,7 +174,7 @@ public class RuntimeWmtsCapabilitiesTests
     [Fact]
     public async Task WmsBackgroundAndTransparencyArePreserved()
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider(), ServiceType.WMS), version)));
         await snapshots.PublishAsync([]);
         var service = new RuntimeWmsRenderService(snapshots, new RenderService(new SkiaImageRenderBackend()),
@@ -193,7 +203,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData("image/webp")]
     public async Task RuntimeTransparentTileFormatsPreserveAlpha(string format)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider()), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -216,13 +226,14 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData("image/jpeg", "EPSG:3857")]
     public async Task JpegTilesUseOpaqueWhiteBackground(string format, string matrixSet)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider()), version,
                 new FakeGridSetStore(withWebMercator: true))));
         await snapshots.PublishAsync([]);
+        using var cache = new FileTileCache();
         using var lease = snapshots.Acquire();
         var service = new RuntimeWmtsRenderService(snapshots,
-            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService());
+            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService(), tileCache: cache);
         using var result = await service.GetTileAsync("roads", "", format, matrixSet, "0", 0, 0,
             null, new Dictionary<string, object>());
         Assert.Null(result.Code);
@@ -233,8 +244,8 @@ public class RuntimeWmtsCapabilitiesTests
         using var bitmap = SKBitmap.Decode(bytes.ToArray());
         var pixel = bitmap.GetPixel(4, 4);
         Assert.Equal(new SKColor(255, 255, 255, 255), pixel);
-        var path = Utility.GetWmtsPath("roads", null, "image/jpeg", matrixSet, "0", 0, 0,
-            false, "", lease.Snapshot.TileCacheVersion).FullPath;
+        var key = new TileCacheKey("roads", null, "image/jpeg", matrixSet, "0", 0, 0, false, "");
+        var path = cache.GetPath(key, lease.Snapshot.GetResource<TileCacheVersion>());
         Assert.Equal(".jpeg", Path.GetExtension(path));
         Assert.True(File.Exists(path));
     }
@@ -255,7 +266,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task InvalidWmsInputsAreRejectedBeforeSelection(string bbox, int width, string format, string code)
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider, ServiceType.WMS), version)));
         await snapshots.PublishAsync([]);
         var permission = new AllowAllPermissionService();
@@ -272,7 +283,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task FeatureInfoRejectsNonFiniteBounds()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider, ServiceType.WMS), version)));
         await snapshots.PublishAsync([]);
         var permission = new AllowAllPermissionService();
@@ -288,7 +299,7 @@ public class RuntimeWmtsCapabilitiesTests
     [Fact]
     public async Task GridSetsFollowSnapshotVersion()
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(
                 CreateModel(new FakeProvider()), version,
                 new FakeGridSetStore(version == 1 ? "old-grid" : "new-grid"))));
@@ -303,8 +314,8 @@ public class RuntimeWmtsCapabilitiesTests
         var xml = await reader.ReadToEndAsync();
         Assert.Contains("new-grid", xml, StringComparison.Ordinal);
         Assert.DoesNotContain("old-grid", xml, StringComparison.Ordinal);
-        Assert.NotNull(await old.Snapshot.GridSets.FindAsync("old-grid"));
-        Assert.Null(await old.Snapshot.GridSets.FindAsync("new-grid"));
+        Assert.True(old.Snapshot.TryGetGridSet("old-grid", out _));
+        Assert.False(old.Snapshot.TryGetGridSet("new-grid", out _));
     }
 
     /// <summary>WMS 能力文档只广告可请求且授权完整的图层组，并保留服务地址。</summary>
@@ -313,7 +324,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData(false)]
     public async Task WmsCapabilitiesAdvertiseAuthorizedGroup(bool allowGroup)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(
                 CreateModel(new FakeProvider(), ServiceType.WMS, withGroup: true), version)));
         await snapshots.PublishAsync([]);
@@ -348,7 +359,7 @@ public class RuntimeWmtsCapabilitiesTests
     [Fact]
     public async Task WmsCapabilitiesListGroupMembersInOrder()
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
         {
             var original = CreateModel(new FakeProvider(), ServiceType.WMS, withGroup: true);
             var second = original.Layers["roads"] with { Id = "lakes", Name = "lakes" };
@@ -375,7 +386,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData(false)]
     public async Task WmtsCapabilitiesAdvertiseAuthorizedGroup(bool allowGroup)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(
                 CreateModel(new FakeProvider(), ServiceType.WMTS, withGroup: true), version,
                 new FakeGridSetStore())));
@@ -424,7 +435,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData(ServiceType.WMTS)]
     public async Task CapabilitiesHideGroupWhenMemberIsDenied(ServiceType protocol)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(
                 CreateModel(new FakeProvider(), protocol, withGroup: true), version, new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -447,7 +458,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData(ServiceType.WMTS)]
     public async Task CapabilitiesRespectServiceWhitelistAndDisabledTargets(ServiceType protocol)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
         {
             var original = CreateModel(new FakeProvider(), protocol, withGroup: true);
             var roads = original.Layers["roads"];
@@ -495,7 +506,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task WmtsCapabilitiesHideGroupWithDisjointSourceSrids()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
         {
             var original = CreateModel(provider, withGroup: true);
             var source = new DatabaseSourceDefinition
@@ -550,7 +561,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData(ServiceType.WMTS)]
     public async Task CapabilitiesDisambiguateSameNameLayerAndGroup(ServiceType protocol)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
         {
             var original = CreateModel(new FakeProvider(), protocol, withGroup: true);
             var group = original.Groups["transport"] with { Id = "roads", Name = "roads" };
@@ -608,7 +619,7 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData(ServiceType.WMTS)]
     public async Task CapabilitiesHideIncompatibleDefaultStyle(ServiceType protocol)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(
                 CreateModel(new FakeProvider(), protocol, withGroup: true, incompatibleStyle: true), version,
                 new FakeGridSetStore())));
@@ -625,13 +636,67 @@ public class RuntimeWmtsCapabilitiesTests
         Assert.DoesNotContain("default:roads", xml, StringComparison.Ordinal);
     }
 
+    /// <summary>WMS 和 WMTS 能力文档通过一次批量授权检查所有候选资源。</summary>
+    /// <param name="protocol">验证 WMS 或 WMTS 能力文档。</param>
+    [Theory]
+    [InlineData(ServiceType.WMS)]
+    [InlineData(ServiceType.WMTS)]
+    public async Task CapabilitiesUseBatchAuthorization(ServiceType protocol)
+    {
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
+            Task.FromResult(new RuntimeSnapshotBuilder().Build(
+                CreateModel(new FakeProvider(), protocol, withGroup: true), version, new FakeGridSetStore())));
+        await snapshots.PublishAsync([]);
+        var permission = new BatchRecordingPermission();
+        var render = new RenderService(new FakeBackend());
+        using var result = protocol == ServiceType.WMS
+            ? await new RuntimeWmsRenderService(snapshots, render, permission)
+                .GetCapabilitiesAsync("1.1.1", new Dictionary<string, object>())
+            : await new RuntimeWmtsRenderService(snapshots, render, permission)
+                .GetCapabilitiesAsync(new Dictionary<string, object>());
+
+        Assert.Null(result.Code);
+        Assert.Equal(1, permission.BatchCalls);
+        Assert.Equal(0, permission.SingleCalls);
+        Assert.Equal(["default", "default:transport", "roads"],
+            permission.Resources.OrderBy(resource => resource).ToArray());
+    }
+
+    /// <summary>WMS 和 WMTS 地图渲染通过一次批量授权检查目标和组成员资源。</summary>
+    /// <param name="protocol">验证 WMS 或 WMTS 渲染入口。</param>
+    [Theory]
+    [InlineData(ServiceType.WMS)]
+    [InlineData(ServiceType.WMTS)]
+    public async Task RenderUsesBatchAuthorization(ServiceType protocol)
+    {
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
+            Task.FromResult(new RuntimeSnapshotBuilder().Build(
+                CreateModel(new FakeProvider(), protocol, withGroup: true), version, new FakeGridSetStore())));
+        await snapshots.PublishAsync([]);
+        var permission = new BatchRecordingPermission();
+        var render = new RenderService(new SkiaImageRenderBackend());
+        using var result = protocol == ServiceType.WMS
+            ? await new RuntimeWmsRenderService(snapshots, render, permission)
+                .GetMapAsync("default:transport", "", "EPSG:4326", "0,0,1,1", 64, 64, "image/png",
+                    true, null, null, null, new Dictionary<string, object>())
+            : await new RuntimeWmtsRenderService(snapshots, render, permission)
+                .GetTileAsync("default:transport", "", "image/png", "EPSG:4326", "0", 0, 0,
+                    null, new Dictionary<string, object>());
+
+        Assert.Null(result.Code);
+        Assert.Equal(1, permission.BatchCalls);
+        Assert.Equal(0, permission.SingleCalls);
+        Assert.Equal(["default", "default:transport", "roads"],
+            permission.Resources.OrderBy(resource => resource).ToArray());
+    }
+
     /// <summary>JPEG 瓦片使用白色不透明背景并返回真实 JPEG 编码。</summary>
     [Theory]
     [InlineData("image/jpeg")]
     [InlineData("image/jpg")]
     public async Task RuntimeTileEncodesOpaqueWhiteJpeg(string format)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider()), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -659,7 +724,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task BottomOriginOutputGridUsesTopOriginProtocolRows()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider,
                 extent: new ModelExtent(0, 0, 2, 2)), version, new FakeGridSetStore(bottomOrigin: true))));
         await snapshots.PublishAsync([]);
@@ -687,7 +752,7 @@ public class RuntimeWmtsCapabilitiesTests
         string matrix, int row, int col, string expectedCode)
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -704,7 +769,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task DeniedAndMissingTilesReturnSameProtocolError()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -724,7 +789,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task MissingLaterTargetIsRejectedBeforeEarlierStyle()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -741,7 +806,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task UnsupportedFilterDoesNotRenderOrReadCache()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -758,13 +823,14 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task CachedTileIsNotReturnedAfterPermissionRevocation()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
         var permission = new MutablePermission();
+        using var cache = new FileTileCache();
         var service = new RuntimeWmtsRenderService(snapshots,
-            new RenderService(new SkiaImageRenderBackend()), permission);
+            new RenderService(new SkiaImageRenderBackend()), permission, tileCache: cache);
         using (var first = await service.GetTileAsync("roads", "", "image/png", "EPSG:4326", "0", 0, 0,
                    null, new Dictionary<string, object>()))
         {
@@ -785,17 +851,18 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task EmptyCachedTileIsRenderedAgain()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
+        using var cache = new FileTileCache();
         using var lease = snapshots.Acquire();
-        var path = Utility.GetWmtsPath("roads", null, "image/png", "EPSG:4326", "0", 0, 0,
-            false, "", lease.Snapshot.TileCacheVersion).FullPath;
+        var key = new TileCacheKey("roads", null, "image/png", "EPSG:4326", "0", 0, 0, false, "");
+        var path = cache.GetPath(key, cache.GetOrCreateVersion(lease.Snapshot));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllBytesAsync(path, []);
         var service = new RuntimeWmtsRenderService(snapshots,
-            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService());
+            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService(), tileCache: cache);
         using var result = await service.GetTileAsync("roads", "", "image/png", "EPSG:4326", "0", 0, 0,
             null, new Dictionary<string, object>());
         Assert.Null(result.Code);
@@ -814,10 +881,11 @@ public class RuntimeWmtsCapabilitiesTests
     [InlineData(ServiceType.WMTS, true)]
     public async Task EmptyEncodingReturnsInternalErrorWithoutCaching(ServiceType protocol, bool nullTarget)
     {
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider(), protocol),
                 version, new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
+        using var cache = new FileTileCache();
         using var lease = snapshots.Acquire();
         var render = new RenderService(new EmptyBackend(null, nullTarget));
         var permission = new AllowAllPermissionService();
@@ -826,13 +894,19 @@ public class RuntimeWmtsCapabilitiesTests
             ? await new RuntimeWmsRenderService(snapshots, render, permission)
                 .GetMapAsync("roads", "", "EPSG:4326", "0,0,1,1", 64, 64, "image/png",
                     false, null, null, null, arguments)
-            : await new RuntimeWmtsRenderService(snapshots, render, permission)
+            : await new RuntimeWmtsRenderService(snapshots, render, permission, tileCache: cache)
                 .GetTileAsync("roads", "", "image/png", "EPSG:4326", "0", 0, 0, null, arguments);
         Assert.Equal("InternalError", result.Code);
         Assert.Equal("The request could not be completed.", result.Message);
-        var path = Utility.GetWmtsPath("roads", null, "image/png", "EPSG:4326", "0", 0, 0,
-            false, "", lease.Snapshot.TileCacheVersion).FullPath;
-        Assert.False(File.Exists(path));
+        if (protocol == ServiceType.WMTS)
+        {
+            var key = new TileCacheKey("roads", null, "image/png", "EPSG:4326", "0", 0, 0, false, "");
+            Assert.False(File.Exists(cache.GetPath(key, cache.GetOrCreateVersion(lease.Snapshot))));
+        }
+        else
+        {
+            Assert.Null(lease.Snapshot.GetResource<TileCacheVersion>());
+        }
     }
 
     /// <summary>渲染异常转换为兼容的协议错误，日志和响应不暴露异常中的敏感内容。</summary>
@@ -858,7 +932,7 @@ public class RuntimeWmtsCapabilitiesTests
             3 => new NotSupportedException(secret),
             _ => new InvalidOperationException(secret)
         };
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider(), protocol),
                 version, new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -893,7 +967,7 @@ public class RuntimeWmtsCapabilitiesTests
             cancellation.Cancel();
             return new OperationCanceledException(cancellation.Token);
         }
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider(), protocol),
                 version, new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
@@ -914,14 +988,15 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task CancelledTileReadDisposesResourcesWithoutWritingCache()
     {
         var provider = new BlockingProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version, new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
+        using var cache = new FileTileCache();
         using var lease = snapshots.Acquire();
-        var path = Utility.GetWmtsPath("roads", null, "image/png", "EPSG:4326", "0", 0, 0,
-            false, "", lease.Snapshot.TileCacheVersion).FullPath;
+        var key = new TileCacheKey("roads", null, "image/png", "EPSG:4326", "0", 0, 0, false, "");
         var backend = new EmptyBackend();
-        var service = new RuntimeWmtsRenderService(snapshots, new RenderService(backend), new AllowAllPermissionService());
+        var service = new RuntimeWmtsRenderService(snapshots, new RenderService(backend),
+            new AllowAllPermissionService(), tileCache: cache);
         using var cancellation = new CancellationTokenSource();
         var pending = service.GetTileAsync("roads", "", "image/png", "EPSG:4326", "0", 0, 0,
             null, new Dictionary<string, object>(), cancellation.Token);
@@ -930,7 +1005,7 @@ public class RuntimeWmtsCapabilitiesTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.True(provider.ReaderDisposed);
         Assert.Equal(1, backend.TargetsDisposed);
-        Assert.False(File.Exists(path));
+        Assert.False(File.Exists(cache.GetPath(key, cache.GetOrCreateVersion(lease.Snapshot))));
     }
 
     /// <summary>限定名称和包含下划线的图层名称必须拥有独立的 WMTS 缓存条目。</summary>
@@ -938,7 +1013,7 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task QualifiedAndUnderscoreNamesUseDistinctTileCaches()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
         {
             var original = CreateModel(provider);
             var layer = original.Layers["roads"];
@@ -951,8 +1026,9 @@ public class RuntimeWmtsCapabilitiesTests
             return Task.FromResult(new RuntimeSnapshotBuilder().Build(model, version, new FakeGridSetStore()));
         });
         await snapshots.PublishAsync([]);
+        using var cache = new FileTileCache();
         var service = new RuntimeWmtsRenderService(snapshots,
-            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService());
+            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService(), tileCache: cache);
         using (var qualified = await service.GetTileAsync("a:roads", "", "image/png", "EPSG:4326",
                    "0", 0, 0, null, new Dictionary<string, object>()))
             Assert.Null(qualified.Code);
@@ -972,7 +1048,7 @@ public class RuntimeWmtsCapabilitiesTests
     {
         const string filter = """{"field":"height","operator":"GreaterThan","value":10}""";
         var provider = new FakeProvider { SupportsRequestFilter = true };
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
         {
             var original = CreateModel(provider);
             var second = original.Layers["roads"] with
@@ -1001,12 +1077,13 @@ public class RuntimeWmtsCapabilitiesTests
     public async Task CancelledRequestCannotReturnCachedTile()
     {
         var provider = new FakeProvider();
-        using var snapshots = new RuntimeSnapshots((_, version, _) =>
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
             Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version,
                 new FakeGridSetStore())));
         await snapshots.PublishAsync([]);
+        using var cache = new FileTileCache();
         var service = new RuntimeWmtsRenderService(snapshots,
-            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService());
+            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService(), tileCache: cache);
         using (var initial = await service.GetTileAsync("roads", "", "image/png", "EPSG:4326", "0", 0, 0,
                    null, new Dictionary<string, object>()))
             Assert.Null(initial.Code);
@@ -1017,9 +1094,109 @@ public class RuntimeWmtsCapabilitiesTests
                 new Dictionary<string, object>(), cancellation.Token));
     }
 
+    /// <summary>API 本地缓存查找未命中不渲染，命中前执行快照/格式/授权检查且不访问数据源。</summary>
+    [Fact]
+    public async Task LocalCacheLookupRequiresAuthorizationAndReturnsCachedTile()
+    {
+        var provider = new FakeProvider();
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
+            Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(provider), version,
+                new FakeGridSetStore())));
+        await snapshots.PublishAsync([]);
+        var permission = new MutablePermission();
+        using var cache = new FileTileCache();
+        var service = new RuntimeWmtsRenderService(snapshots,
+            new RenderService(new SkiaImageRenderBackend()), permission, tileCache: cache);
+        var request = new WmtsGetTileRequest
+        {
+            Layers = "roads",
+            Styles = "",
+            Format = "image/png",
+            TileMatrixSet = "EPSG:4326",
+            TileMatrix = "0",
+            TileRow = 0,
+            TileCol = 0
+        };
+
+        using var miss = await service.TryGetCachedTileAsync(request);
+        Assert.Null(miss);
+        Assert.Equal(0, provider.OpenCount);
+
+        using (var rendered = await service.GetTileAsync("roads", "", "image/png", "EPSG:4326", "0", 0, 0,
+                   null, new Dictionary<string, object>()))
+        {
+            Assert.Null(rendered.Code);
+            Assert.True(rendered.Stream.Length > 0);
+        }
+
+        var openCount = provider.OpenCount;
+        var permissionCalls = permission.Calls;
+        using var hit = await service.TryGetCachedTileAsync(request);
+        Assert.NotNull(hit);
+        Assert.Null(hit.Code);
+        Assert.Equal("image/png", hit.ContentType);
+        Assert.True(hit.Stream.Length > 0);
+        Assert.Equal(openCount, provider.OpenCount);
+        Assert.True(permission.Calls > permissionCalls);
+
+        permission.Allowed = false;
+        var callsBeforeDenied = permission.Calls;
+        var denied = await service.TryGetCachedTileAsync(request);
+        Assert.Null(denied);
+        Assert.Equal(provider.OpenCount, openCount);
+        Assert.True(permission.Calls > callsBeforeDenied);
+    }
+
+    /// <summary>快照未就绪或请求参数无效时本地缓存快捷路径返回未命中，不读取或写入缓存。</summary>
+    [Fact]
+    public async Task LocalCacheLookupSkipsUnreadyOrInvalidRequests()
+    {
+        using var emptySnapshots = new TestRuntimeSnapshots((_, _, _) => throw new InvalidOperationException());
+        using var cache = new FileTileCache();
+        var service = new RuntimeWmtsRenderService(emptySnapshots,
+            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService(), tileCache: cache);
+        var request = new WmtsGetTileRequest
+        {
+            Layers = "roads", Format = "image/png", TileMatrixSet = "EPSG:4326", TileMatrix = "0"
+        };
+        Assert.Null(await service.TryGetCachedTileAsync(request));
+
+        using var snapshots = new TestRuntimeSnapshots((_, version, _) =>
+            Task.FromResult(new RuntimeSnapshotBuilder().Build(CreateModel(new FakeProvider()), version,
+                new FakeGridSetStore())));
+        await snapshots.PublishAsync([]);
+        var ready = new RuntimeWmtsRenderService(snapshots,
+            new RenderService(new SkiaImageRenderBackend()), new AllowAllPermissionService(), tileCache: cache);
+        Assert.Null(await ready.TryGetCachedTileAsync(request with { TileMatrix = "missing" }));
+        Assert.Null(await ready.TryGetCachedTileAsync(request with { TileRow = 1 }));
+        Assert.Null(await ready.TryGetCachedTileAsync(request with { Format = "image/svg+xml" }));
+    }
+
+    private sealed class BatchRecordingPermission : IPermissionService
+    {
+        public int BatchCalls { get; private set; }
+        public int SingleCalls { get; private set; }
+        public List<string> Resources { get; } = [];
+
+        public ValueTask<bool> EnforceAsync(string resource)
+        {
+            SingleCalls++;
+            return ValueTask.FromResult(false);
+        }
+
+        public Task<IReadOnlyDictionary<string, bool>> EnforceBatchAsync(
+            IReadOnlyCollection<string> resources, CancellationToken cancellationToken = default)
+        {
+            BatchCalls++;
+            Resources.AddRange(resources);
+            return Task.FromResult<IReadOnlyDictionary<string, bool>>(
+                resources.ToDictionary(resource => resource, _ => true));
+        }
+    }
+
     private sealed class DenyPermission : IPermissionService
     {
-        public ValueTask<bool> EnforceAsync(string action, string resource, PolicyEffect policyEffect) =>
+        public ValueTask<bool> EnforceAsync(string resource) =>
             ValueTask.FromResult(false);
     }
 
@@ -1027,7 +1204,7 @@ public class RuntimeWmtsCapabilitiesTests
     {
         public bool Allowed { get; set; } = true;
         public int Calls { get; private set; }
-        public ValueTask<bool> EnforceAsync(string action, string resource, PolicyEffect policyEffect)
+        public ValueTask<bool> EnforceAsync(string resource)
         {
             Calls++;
             return ValueTask.FromResult(Allowed);
@@ -1086,13 +1263,13 @@ public class RuntimeWmtsCapabilitiesTests
 
     private sealed class GroupPermission(bool allowGroup) : IPermissionService
     {
-        public ValueTask<bool> EnforceAsync(string action, string resource, PolicyEffect policyEffect) =>
+        public ValueTask<bool> EnforceAsync(string resource) =>
             ValueTask.FromResult(resource != "default:transport" || allowGroup);
     }
 
     private sealed class MemberDenyPermission : IPermissionService
     {
-        public ValueTask<bool> EnforceAsync(string action, string resource, PolicyEffect policyEffect) =>
+        public ValueTask<bool> EnforceAsync(string resource) =>
             ValueTask.FromResult(resource != "default");
     }
 
@@ -1104,7 +1281,14 @@ public class RuntimeWmtsCapabilitiesTests
         public bool SupportsRequestFilter { get; init; }
         public string ProviderId => "postgis";
         public SourceDataKind DataKind => SourceDataKind.Vector;
-        public void ValidateRequestFilter(string filter) => JObject.Parse(filter);
+        public void ValidateRequestFilter(string filter)
+        {
+            try { JObject.Parse(filter); }
+            catch (Newtonsoft.Json.JsonException exception)
+            {
+                throw new ArgumentException("Invalid filter.", exception);
+            }
+        }
         public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
             CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info,
@@ -1160,7 +1344,7 @@ public class RuntimeWmtsCapabilitiesTests
         }
     }
 
-    private sealed class FakeGridSetStore : IGridSetStore
+    private sealed class FakeGridSetStore : IReadOnlyList<GridSet>
     {
         private readonly GridSet[] _gridSets;
 
@@ -1170,11 +1354,10 @@ public class RuntimeWmtsCapabilitiesTests
             _gridSets = withWebMercator ? [first, CreateGridSet("EPSG:3857", false, 3857)] : [first];
         }
 
-        public Task RefreshAsync(List<JObject> configurations) => Task.CompletedTask;
-        public Task<GridSet> FindAsync(string name) => Task.FromResult(
-            _gridSets.FirstOrDefault(grid => string.Equals(name, grid.Name, StringComparison.OrdinalIgnoreCase)));
-        public Task<IReadOnlyList<GridSet>> GetAllAsync() =>
-            Task.FromResult<IReadOnlyList<GridSet>>(_gridSets);
+        public int Count => _gridSets.Length;
+        public GridSet this[int index] => _gridSets[index];
+        public IEnumerator<GridSet> GetEnumerator() => ((IEnumerable<GridSet>)_gridSets).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _gridSets.GetEnumerator();
 
         private static GridSet CreateGridSet(string name, bool bottomOrigin, int srid)
         {
@@ -1227,10 +1410,14 @@ public class RuntimeWmtsCapabilitiesTests
 
         private sealed class EmptyTarget(EmptyBackend owner, Func<Exception> failure) : IRenderTarget
         {
-            public void Draw(NetTopologySuite.Geometries.Geometry geometry, Symbolizer symbolizer,
-                ExpressionContext context, CancellationToken cancellationToken) { }
+            public void Draw(NetTopologySuite.Geometries.Geometry geometry, EvaluatedSymbolizer symbolizer,
+                CancellationToken cancellationToken) { }
             public void DrawRaster(NetTopologySuite.Geometries.Envelope extent, NetTopologySuite.Geometries.Envelope geometry,
-                ImageData image, RasterSymbolizer symbolizer, ExpressionContext context, CancellationToken cancellationToken) { }
+                ImageData image, EvaluatedRasterSymbolizer symbolizer, CancellationToken cancellationToken) { }
+            public void DrawProjectedRaster(NetTopologySuite.Geometries.Envelope sourceExtent,
+                ProjNet.CoordinateSystems.CoordinateSystem sourceCrs,
+                ProjNet.CoordinateSystems.CoordinateSystem targetCrs, ImageData image,
+                EvaluatedRasterSymbolizer symbolizer, CancellationToken cancellationToken) { }
             public Stream Encode(string format, bool bordered, CancellationToken cancellationToken) =>
                 failure == null ? new MemoryStream() : throw failure();
             public void Dispose() => owner.TargetsDisposed++;

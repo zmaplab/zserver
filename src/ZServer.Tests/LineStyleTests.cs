@@ -17,16 +17,16 @@ public class LineStyleTests : BaseTests
 
         var style = new LineSymbolizer
         {
-            Opacity = CSharpExpressionV2.Create<float?>("1"),
-            Width = CSharpExpressionV2.Create<int?>("2"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e"),
-            LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            DashArray = CSharpExpressionV2.Create<float[]>("default"),
-            DashOffset = CSharpExpressionV2.Create<float?>("0"),
-            LineCap = CSharpExpressionV2.Create<string>("Round"),
-            Offset = CSharpExpressionV2.Create<int?>("0"),
-            Blur = CSharpExpressionV2.Create<int?>("0"),
-            Gradient = CSharpExpressionV2.Create<int?>("0")
+            Opacity = CSharpExpression.Create<float?>("1"),
+            Width = CSharpExpression.Create<int?>("2"),
+            Color = CSharpExpression.Create<string>("#3ed53e"),
+            LineJoin = CSharpExpression.Create<string>("Round"),
+            DashArray = CSharpExpression.Create<float[]>("default"),
+            DashOffset = CSharpExpression.Create<float?>("0"),
+            LineCap = CSharpExpression.Create<string>("Round"),
+            Offset = CSharpExpression.Create<int?>("0"),
+            Blur = CSharpExpression.Create<int?>("0"),
+            Gradient = CSharpExpression.Create<int?>("0")
         };
 
         var width = 1024;
@@ -51,16 +51,16 @@ public class LineStyleTests : BaseTests
         var envelope = new Envelope(e.MinX - 0.01, e.MaxX + 0.01, e.MinY - 0.01, e.MaxY + 0.01);
         var style = new LineSymbolizer
         {
-            Opacity = CSharpExpressionV2.Create<float?>("1"),
-            Width = CSharpExpressionV2.Create<int?>("2"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e"),
-            LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            DashArray = CSharpExpressionV2.Create<float[]>("default"),
-            DashOffset = CSharpExpressionV2.Create<float?>("0"),
-            LineCap = CSharpExpressionV2.Create<string>("Round"),
-            Offset = CSharpExpressionV2.Create<int?>("0"),
-            Blur = CSharpExpressionV2.Create<int?>("0"),
-            Gradient = CSharpExpressionV2.Create<int?>("0")
+            Opacity = CSharpExpression.Create<float?>("1"),
+            Width = CSharpExpression.Create<int?>("2"),
+            Color = CSharpExpression.Create<string>("#3ed53e"),
+            LineJoin = CSharpExpression.Create<string>("Round"),
+            DashArray = CSharpExpression.Create<float[]>("default"),
+            DashOffset = CSharpExpression.Create<float?>("0"),
+            LineCap = CSharpExpression.Create<string>("Round"),
+            Offset = CSharpExpression.Create<int?>("0"),
+            Blur = CSharpExpression.Create<int?>("0"),
+            Gradient = CSharpExpression.Create<int?>("0")
         };
 
         var width = 1024;
@@ -84,16 +84,16 @@ public class LineStyleTests : BaseTests
 
         var style = new LineSymbolizer
         {
-            Opacity = CSharpExpressionV2.Create<float?>("1"),
-            Width = CSharpExpressionV2.Create<int?>("2"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e"),
-            DashArray = CSharpExpressionV2.Create<float[]>("new[] { 20, 20f }"),
-            DashOffset = CSharpExpressionV2.Create<float?>("20"),
-            LineCap = CSharpExpressionV2.Create<string>("Round"),
-            LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Offset = CSharpExpressionV2.Create<int?>("0"),
-            Blur = CSharpExpressionV2.Create<int?>("0"),
-            Gradient = CSharpExpressionV2.Create<int?>("0")
+            Opacity = CSharpExpression.Create<float?>("1"),
+            Width = CSharpExpression.Create<int?>("2"),
+            Color = CSharpExpression.Create<string>("#3ed53e"),
+            DashArray = CSharpExpression.Create<float[]>("new[] { 20, 20f }"),
+            DashOffset = CSharpExpression.Create<float?>("20"),
+            LineCap = CSharpExpression.Create<string>("Round"),
+            LineJoin = CSharpExpression.Create<string>("Round"),
+            Offset = CSharpExpression.Create<int?>("0"),
+            Blur = CSharpExpression.Create<int?>("0"),
+            Gradient = CSharpExpression.Create<int?>("0")
         };
 
         var width = 1024;
@@ -117,16 +117,16 @@ public class LineStyleTests : BaseTests
 
         var style = new LineSymbolizer
         {
-            Opacity = CSharpExpressionV2.Create<float?>("1"),
-            Width = CSharpExpressionV2.Create<int?>("2"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e"),
-            DashArray = CSharpExpressionV2.Create<float[]>("new[] { 5, 5f }"),
-            DashOffset = CSharpExpressionV2.Create<float?>("10"),
-            LineCap = CSharpExpressionV2.Create<string>("Round"),
-            LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Offset = CSharpExpressionV2.Create<int?>("0"),
-            Blur = CSharpExpressionV2.Create<int?>("0"),
-            Gradient = CSharpExpressionV2.Create<int?>("0")
+            Opacity = CSharpExpression.Create<float?>("1"),
+            Width = CSharpExpression.Create<int?>("2"),
+            Color = CSharpExpression.Create<string>("#3ed53e"),
+            DashArray = CSharpExpression.Create<float[]>("new[] { 5, 5f }"),
+            DashOffset = CSharpExpression.Create<float?>("10"),
+            LineCap = CSharpExpression.Create<string>("Round"),
+            LineJoin = CSharpExpression.Create<string>("Round"),
+            Offset = CSharpExpression.Create<int?>("0"),
+            Blur = CSharpExpression.Create<int?>("0"),
+            Gradient = CSharpExpression.Create<int?>("0")
         };
 
         var width = 1024;

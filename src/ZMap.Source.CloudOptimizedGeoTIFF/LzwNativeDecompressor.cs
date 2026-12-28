@@ -1,4 +1,4 @@
-using ZMap.Source.CloudOptimizedGeoTIFF;
+namespace ZMap.Source.CloudOptimizedGeoTIFF;
 
 /// <summary>
 /// Compression and decompression support for LZW algorithm.

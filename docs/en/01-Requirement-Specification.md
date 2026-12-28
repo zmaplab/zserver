@@ -34,7 +34,7 @@ The system is designed to serve geospatial data at scale by leveraging Orleans' 
 
 | Component | Technology |
 |-----------|-----------|
-| Runtime | .NET 10, ASP.NET Core |
+| Runtime | .NET 11, ASP.NET Core |
 | Distributed Framework | Microsoft Orleans 10 |
 | Rendering | SkiaSharp |
 | Coordinate Systems | ProjNET |

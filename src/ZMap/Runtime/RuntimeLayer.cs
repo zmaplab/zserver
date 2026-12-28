@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Immutable;
+using System.Linq;
 using ZMap.Model;
 using ZMap.Source;
 using ZMap.Style;
@@ -10,7 +12,51 @@ namespace ZMap.Runtime;
 /// </summary>
 public sealed class RuntimeLayer
 {
-    /// <summary>创建运行时图层。</summary>
+    /// <summary>从 Engine-facing 运行时图层定义创建图层。</summary>
+    /// <param name="definition">运行时图层定义；不得为 null。</param>
+    /// <param name="defaultStyleApplicable">默认样式与数据源形态是否兼容。</param>
+    public RuntimeLayer(RuntimeLayerDefinition definition, bool defaultStyleApplicable = true)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentNullException.ThrowIfNull(definition.DataBinding);
+        var source = definition.Source ?? throw new ArgumentNullException(nameof(definition.Source));
+        ArgumentNullException.ThrowIfNull(source.Definition);
+        ArgumentNullException.ThrowIfNull(source.OpenContext);
+        ArgumentNullException.ThrowIfNull(source.Info);
+        ArgumentNullException.ThrowIfNull(source.Provider);
+        Id = definition.Id;
+        Name = definition.Name;
+        ResourceGroup = definition.ResourceGroup;
+        DataBinding = definition.DataBinding;
+        AvailableStyles = definition.AvailableStyles.IsDefaultOrEmpty
+            ? ImmutableArray<StyleSheet>.Empty
+            : definition.AvailableStyles.Select(style => style?.Sheet).ToImmutableArray();
+        DefaultStyleSheet = definition.DefaultStyle?.Sheet;
+        SourceBinding = source;
+        DefaultStyleApplicable = defaultStyleApplicable;
+        Envelope = definition.Envelope ?? source.Info.Extent;
+        VisibleLimit = definition.VisibleLimit;
+        Services = definition.Services ?? ImmutableHashSet<ServiceType>.Empty;
+        Enabled = definition.Enabled;
+        AuthorizationResourceId = string.IsNullOrWhiteSpace(definition.AuthorizationResourceId)
+            ? definition.Id
+            : definition.AuthorizationResourceId;
+        RequestName = string.IsNullOrWhiteSpace(ResourceGroup?.Name)
+            ? Name
+            : ResourceGroup.Name + ":" + Name;
+    }
+
+    /// <summary>兼容候选配置对象构造运行时图层。</summary>
+    /// <param name="definition">候选图层定义。</param>
+    /// <param name="resourceGroup">候选资源分组定义。</param>
+    /// <param name="dataBinding">图层数据绑定。</param>
+    /// <param name="availableStyles">可用样式表。</param>
+    /// <param name="defaultStyleSheet">默认样式表。</param>
+    /// <param name="sourceDefinition">数据源定义。</param>
+    /// <param name="sourceOpenContext">数据源打开上下文。</param>
+    /// <param name="sourceInfo">数据源元数据。</param>
+    /// <param name="sourceProvider">数据源 Provider。</param>
+    /// <param name="defaultStyleApplicable">默认样式是否适用。</param>
     public RuntimeLayer(
         LayerDefinition definition,
         ResourceGroupDefinition resourceGroup,
@@ -20,29 +66,11 @@ public sealed class RuntimeLayer
         SourceDefinition sourceDefinition,
         SourceOpenContext sourceOpenContext,
         SourceInfo sourceInfo,
-        ISourceProvider sourceProvider)
+        ISourceProvider sourceProvider,
+        bool defaultStyleApplicable = true)
+        : this(CreateDefinition(definition, resourceGroup, dataBinding, availableStyles, defaultStyleSheet,
+            sourceDefinition, sourceOpenContext, sourceInfo, sourceProvider), defaultStyleApplicable)
     {
-        ArgumentNullException.ThrowIfNull(definition);
-        ArgumentNullException.ThrowIfNull(dataBinding);
-        ArgumentNullException.ThrowIfNull(sourceInfo);
-        ArgumentNullException.ThrowIfNull(sourceProvider);
-        Id = definition.Id;
-        Name = definition.Name;
-        ResourceGroup = resourceGroup;
-        DataBinding = dataBinding;
-        AvailableStyles = availableStyles;
-        DefaultStyleSheet = defaultStyleSheet;
-        SourceDefinition = sourceDefinition ?? throw new ArgumentNullException(nameof(sourceDefinition));
-        SourceOpenContext = sourceOpenContext ?? throw new ArgumentNullException(nameof(sourceOpenContext));
-        SourceInfo = sourceInfo;
-        SourceProvider = sourceProvider;
-        Envelope = definition.Envelope ?? sourceInfo.Extent;
-        VisibleLimit = definition.VisibleLimit;
-        Services = definition.Services;
-        Enabled = definition.Enabled;
-        RequestName = string.IsNullOrWhiteSpace(resourceGroup?.Name)
-            ? Name
-            : resourceGroup.Name + ":" + Name;
     }
 
     /// <summary>图层标识。</summary>
@@ -51,12 +79,17 @@ public sealed class RuntimeLayer
     /// <summary>全局唯一图层名称。</summary>
     public string Name { get; }
 
-    /// <summary>资源组定义。</summary>
-    public ResourceGroupDefinition ResourceGroup { get; }
+    /// <summary>运行时资源分组。</summary>
+    public RuntimeResourceGroup ResourceGroup { get; }
 
-    /// <summary>权限检查使用的资源标识，兼容旧配置中的资源组标识。</summary>
-    public string AuthorizationResourceId => ResourceGroup == null ? Name :
-        ResourceGroup.UsesLegacyAuthorizationId ? ResourceGroup.LegacyAuthorizationId ?? Name : ResourceGroup.Id;
+    /// <summary>图层独立授权身份；不会被所属资源组身份替代。</summary>
+    public string AuthorizationResourceId { get; }
+
+    /// <summary>所属资源组的父级授权身份；无资源组时为空。</summary>
+    public string ResourceGroupAuthorizationResourceId =>
+        ResourceGroup == null ? null :
+        (string.IsNullOrWhiteSpace(ResourceGroup.AuthorizationResourceId)
+            ? ResourceGroup.Id : ResourceGroup.AuthorizationResourceId);
 
     /// <summary>数据绑定。</summary>
     public LayerDataBinding DataBinding { get; }
@@ -67,11 +100,17 @@ public sealed class RuntimeLayer
     /// <summary>默认样式表。</summary>
     public StyleSheet DefaultStyleSheet { get; }
 
+    /// <summary>快照构建阶段计算的默认样式与数据源形态兼容性。</summary>
+    public bool DefaultStyleApplicable { get; }
+
+    /// <summary>运行时数据源绑定；请求路径优先使用该契约。</summary>
+    public RuntimeSourceBinding SourceBinding { get; }
+
     /// <summary>不可变数据源定义。</summary>
-    public SourceDefinition SourceDefinition { get; }
+    public SourceDefinition SourceDefinition => SourceBinding.Definition;
 
     /// <summary>打开 Reader 时使用的共享上下文。</summary>
-    public SourceOpenContext SourceOpenContext { get; }
+    public SourceOpenContext SourceOpenContext => SourceBinding.OpenContext;
 
     /// <summary>图层范围。</summary>
     public ModelExtent? Envelope { get; }
@@ -89,10 +128,10 @@ public sealed class RuntimeLayer
     public string RequestName { get; }
 
     /// <summary>源发现元数据。</summary>
-    public SourceInfo SourceInfo { get; }
+    public SourceInfo SourceInfo => SourceBinding.Info;
 
     /// <summary>数据源 Provider。</summary>
-    public ISourceProvider SourceProvider { get; }
+    public ISourceProvider SourceProvider => SourceBinding.Provider;
 
     /// <summary>是否具备矢量查询能力。</summary>
     public bool Queryable => SourceProvider.DataKind == SourceDataKind.Vector;
@@ -112,6 +151,46 @@ public sealed class RuntimeLayer
     {
         return string.IsNullOrWhiteSpace(id)
             ? DefaultStyleSheet
-            : AvailableStyles.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.Ordinal));
+            : AvailableStyles.FirstOrDefault(x => string.Equals(x?.Id, id, StringComparison.Ordinal));
+    }
+
+    private static RuntimeLayerDefinition CreateDefinition(
+        LayerDefinition definition,
+        ResourceGroupDefinition resourceGroup,
+        LayerDataBinding dataBinding,
+        ImmutableArray<StyleSheet> availableStyles,
+        StyleSheet defaultStyleSheet,
+        SourceDefinition sourceDefinition,
+        SourceOpenContext sourceOpenContext,
+        SourceInfo sourceInfo,
+        ISourceProvider sourceProvider)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentNullException.ThrowIfNull(dataBinding);
+        ArgumentNullException.ThrowIfNull(sourceDefinition);
+        ArgumentNullException.ThrowIfNull(sourceOpenContext);
+        ArgumentNullException.ThrowIfNull(sourceInfo);
+        ArgumentNullException.ThrowIfNull(sourceProvider);
+        var styles = availableStyles.IsDefaultOrEmpty
+            ? ImmutableArray<RuntimeStyle>.Empty
+            : availableStyles.Select(style => style == null ? null : new RuntimeStyle(style))
+                .ToImmutableArray();
+        return new RuntimeLayerDefinition(
+            definition.Id,
+            definition.Name,
+            resourceGroup == null
+                ? null
+                : new RuntimeResourceGroup(resourceGroup.Id, resourceGroup.Name,
+                    resourceGroup.AuthorizationResourceId, resourceGroup.Description),
+            definition.AuthorizationResourceId,
+            dataBinding,
+            styles,
+            defaultStyleSheet == null ? null : new RuntimeStyle(defaultStyleSheet),
+            definition.Envelope,
+            definition.VisibleLimit,
+            definition.Services,
+            definition.Enabled,
+            new RuntimeSourceBinding(dataBinding.SourceId, sourceDefinition, sourceOpenContext, sourceInfo,
+                sourceProvider));
     }
 }

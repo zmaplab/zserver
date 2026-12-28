@@ -1,4 +1,3 @@
-using System;
 using ZMap.Model;
 
 namespace ZMap.Source;

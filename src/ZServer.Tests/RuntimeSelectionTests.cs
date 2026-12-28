@@ -1,14 +1,20 @@
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using ZMap;
+using ZMap.Configuration;
+using ZMap.Engine.Runtime;
 using ZMap.Model;
+using ZMap.Permission;
+using ZMap.Rendering;
+using ZMap.Renderer.SkiaSharp;
 using ZMap.Source;
 using ZMap.Source.Postgre;
 using ZMap.Style;
-using ZServer.Model;
 using ZServer.Runtime;
 
 namespace ZServer.Tests;
@@ -16,6 +22,29 @@ namespace ZServer.Tests;
 /// <summary>验证新运行时图层选择的组展开、服务白名单和首次出现去重。</summary>
 public class RuntimeSelectionTests
 {
+    /// <summary>候选发布前拒绝数据形态或后端不支持的符号器。</summary>
+    /// <param name="incompatible">是否构造矢量源与栅格样式的不兼容组合。</param>
+    /// <param name="unsupported">是否构造后端不支持的 Sprite 样式。</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void PublicationRejectsIncompatibleStyle(bool incompatible, bool unsupported)
+    {
+        var error = Assert.Throws<ModelValidationException>(() => CreateSnapshot(
+            incompatibleStyle: incompatible, unsupportedSymbolizer: unsupported,
+            backend: new SkiaImageRenderBackend()));
+        Assert.Equal("unsupported", error.Code);
+        Assert.Equal("layers.roads.availableStyles", error.Path);
+    }
+
+    /// <summary>后端能力检查允许正常样式候选发布。</summary>
+    [Fact]
+    public void PublicationAcceptsSupportedStyle()
+    {
+        using var snapshot = CreateSnapshot(supportedSymbolizer: true, backend: new SkiaImageRenderBackend());
+        Assert.NotNull(snapshot.Layers["roads"]);
+    }
+
     /// <summary>组成员按配置顺序展开，同名图层只保留首次出现。</summary>
     [Fact]
     public async Task ExpandsGroupAndDeduplicatesByLayerName()
@@ -34,6 +63,30 @@ public class RuntimeSelectionTests
         Assert.Equal(1, result.DrawnCount);
         Assert.Equal(3, checks);
         Assert.Equal("roads", result.Selections[0].Layer.Name);
+    }
+
+    /// <summary>能力文档共享发布规则，并按协议坐标系约束过滤目标。</summary>
+    [Fact]
+    public async Task PublishedTargetsShareRulesAndApplySridFilter()
+    {
+        using var snapshot = CreateSnapshot(unrestrictedServices: true);
+        var service = new RuntimeLayerQueryService(snapshot);
+        var all = await service.GetPublishedTargetsAsync(ServiceType.WMS);
+        Assert.Single(all.Layers);
+        Assert.Single(all.Groups);
+
+        var unsupported = await service.GetPublishedTargetsAsync(ServiceType.WMTS, srid => srid == 3857);
+        Assert.Empty(unsupported.Layers);
+        Assert.Empty(unsupported.Groups);
+
+        var supported = await service.GetPublishedTargetsAsync(ServiceType.WMTS, srid => srid == 4326);
+        Assert.Single(supported.Layers);
+        Assert.Single(supported.Groups);
+
+        var denied = new RuntimeLayerQueryService(snapshot, (_, _) => Task.FromResult(false));
+        var visible = await denied.GetPublishedTargetsAsync(ServiceType.WMS);
+        Assert.Empty(visible.Layers);
+        Assert.Empty(visible.Groups);
     }
 
     /// <summary>服务白名单拒绝未发布目标并统一返回未定义错误。</summary>
@@ -100,9 +153,9 @@ public class RuntimeSelectionTests
             service.SelectAsync(["roads"], ServiceType.WMS, "other-style"));
     }
 
-    /// <summary>图层授权使用资源组标识，与旧选择器的权限资源保持一致。</summary>
+    /// <summary>未显式配置图层授权身份时使用图层自身标识。</summary>
     [Fact]
-    public async Task AuthorizationUsesResourceGroupId()
+    public async Task AuthorizationUsesLayerId()
     {
         using var snapshot = CreateSnapshot();
         string authorizedResource = null;
@@ -113,7 +166,146 @@ public class RuntimeSelectionTests
         });
         var result = await service.SelectAsync(["roads"], ServiceType.WMS);
         Assert.Single(result.Selections);
-        Assert.Equal("main", authorizedResource);
+        Assert.Equal("roads", authorizedResource);
+    }
+
+    /// <summary>批量授权展开并去重资源，只调用一次批量回调，不调用单资源回调。</summary>
+    [Fact]
+    public async Task BatchSelectionAuthorizesDeduplicatedResourcesOnce()
+    {
+        using var snapshot = CreateSnapshot(qualifiedGroup: true, independentAuthorization: true);
+        var batchCalls = 0;
+        var singleCalls = 0;
+        var resourcesSeen = new List<string>();
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        var service = new RuntimeLayerQueryService(snapshot,
+            (_, _) =>
+            {
+                singleCalls++;
+                return Task.FromResult(false);
+            },
+            (resources, cancellationToken) =>
+            {
+                batchCalls++;
+                Assert.Equal(token, cancellationToken);
+                resourcesSeen.AddRange(resources);
+                return Task.FromResult<IReadOnlyDictionary<string, bool>>(
+                    resources.ToDictionary(resource => resource, _ => true));
+            });
+
+        var result = await service.SelectTargetsAsync([
+            new RuntimeLayerTarget("main:roads-group", null, null),
+            new RuntimeLayerTarget("main:roads-group", null, null)
+        ], ServiceType.WMS, cancellationToken: token);
+
+        Assert.Equal(1, batchCalls);
+        Assert.Equal(0, singleCalls);
+        Assert.Equal(["tenant-auth", "group-auth", "roads-auth"], resourcesSeen);
+        Assert.Equal(4, result.ExpandedCount);
+        Assert.Single(result.Selections);
+        Assert.Equal("roads", result.Selections[0].Layer.Name);
+    }
+
+    /// <summary>批量授权中任一父级或成员被拒绝时整个组目标失败且不泄露资源身份。</summary>
+    [Theory]
+    [InlineData("tenant-auth")]
+    [InlineData("group-auth")]
+    [InlineData("roads-auth")]
+    public async Task BatchSelectionRejectsDeniedParentOrGroupMember(string deniedResource)
+    {
+        using var snapshot = CreateSnapshot(qualifiedGroup: true, independentAuthorization: true);
+        var batchCalls = 0;
+        var service = new RuntimeLayerQueryService(snapshot, authorizeBatch: (resources, _) =>
+        {
+            batchCalls++;
+            return Task.FromResult<IReadOnlyDictionary<string, bool>>(
+                resources.ToDictionary(resource => resource,
+                    resource => !string.Equals(resource, deniedResource, StringComparison.Ordinal)));
+        });
+        var error = await Assert.ThrowsAsync<RuntimeSelectionException>(() => service.SelectTargetsAsync([
+            new RuntimeLayerTarget("main:roads-group", "private-style", null)
+        ], ServiceType.WMS));
+        var missing = await Assert.ThrowsAsync<RuntimeSelectionException>(() =>
+            service.SelectAsync(["missing"], ServiceType.WMS));
+        Assert.Equal("LayerNotDefined", error.Code);
+        Assert.Equal(missing.Message, error.Message);
+        Assert.Equal(1, batchCalls);
+    }
+
+    /// <summary>批量授权异常按拒绝处理，异常内容不进入协议错误。</summary>
+    [Fact]
+    public async Task BatchAuthorizationFailureDoesNotExposeExceptionDetails()
+    {
+        using var snapshot = CreateSnapshot();
+        var service = new RuntimeLayerQueryService(snapshot,
+            authorizeBatch: (_, _) => Task.FromException<IReadOnlyDictionary<string, bool>>(
+                new InvalidOperationException("private detail")));
+        var error = await Assert.ThrowsAsync<RuntimeSelectionException>(() =>
+            service.SelectAsync(["roads"], ServiceType.WMS));
+        Assert.Equal("LayerNotDefined", error.Code);
+        Assert.Equal("The requested layer is not published.", error.Message);
+        Assert.DoesNotContain("private detail", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>批量授权阶段的请求取消会向上传播，而不是被转换为权限拒绝。</summary>
+    [Fact]
+    public async Task SelectionCancellationPropagatesToBatchAuthorization()
+    {
+        using var snapshot = CreateSnapshot();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new RuntimeLayerQueryService(snapshot, authorizeBatch: async (_, cancellationToken) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return System.Collections.Immutable.ImmutableDictionary<string, bool>.Empty;
+        });
+        using var cancellation = new CancellationTokenSource();
+        var selection = service.SelectTargetsAsync([
+            new RuntimeLayerTarget("roads", null, null)
+        ], ServiceType.WMS, cancellationToken: cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => selection);
+    }
+
+    /// <summary>兼容单资源授权路径同样传播请求取消信号，并通过生产权限查询工厂传入令牌。</summary>
+    [Fact]
+    public async Task CompatibilitySingleAuthorizationReceivesCancellationFromPermissionQuery()
+    {
+        using var snapshot = CreateSnapshot();
+        var permission = new TokenAwarePermission();
+        var service = new RuntimePermissionQuery(permission).Create(snapshot);
+        using var cancellation = new CancellationTokenSource();
+        var selection = service.SelectAsync(["roads"], ServiceType.WMS, cancellationToken: cancellation.Token);
+        await permission.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(cancellation.Token, permission.ObservedToken);
+        Assert.Equal(0, permission.LegacyCalls);
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => selection);
+    }
+
+    private sealed class TokenAwarePermission : IPermissionService
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public CancellationToken ObservedToken { get; private set; }
+        public int LegacyCalls { get; private set; }
+
+        public ValueTask<bool> EnforceAsync(string resource)
+        {
+            LegacyCalls++;
+            return ValueTask.FromResult(false);
+        }
+
+        public async ValueTask<bool> EnforceAsync(string resource, CancellationToken cancellationToken)
+        {
+            ObservedToken = cancellationToken;
+            Started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return true;
+        }
     }
 
     /// <summary>跨目标重复图层只绘制首次选择，同时所有目标均先完成授权。</summary>
@@ -193,7 +385,6 @@ public class RuntimeSelectionTests
         }));
         await Task.WhenAll(tasks);
         Assert.Equal("roads-style", snapshot.Layers["roads"].DefaultStyleSheet.Id);
-        Assert.Null(snapshot.Layers["roads"].DataBinding.DefinitionFilter);
     }
 
     /// <summary>组样式仅在成员支持时应用，否则按成员回退默认样式。</summary>
@@ -315,6 +506,50 @@ public class RuntimeSelectionTests
         Assert.Equal(limit, Assert.Single(result.Selections).GroupVisibleLimit);
     }
 
+    /// <summary>V2 资源组、图层组和图层使用独立身份，并按父级到子级顺序授权。</summary>
+    [Fact]
+    public async Task IndependentAuthorizationChecksParentAndOwnResources()
+    {
+        using var snapshot = CreateSnapshot(qualifiedGroup: true, independentAuthorization: true);
+        var checks = new List<(string Kind, string Resource)>();
+        var service = new RuntimeLayerQueryService(snapshot, (kind, resource) =>
+        {
+            checks.Add((kind, resource));
+            return Task.FromResult(true);
+        });
+
+        await service.SelectAsync(["main:roads-group"], ServiceType.WMS);
+
+        Assert.Equal([
+            ("resourceGroup", "tenant-auth"),
+            ("group", "group-auth"),
+            ("resourceGroup", "tenant-auth"),
+            ("layer", "roads-auth"),
+            ("resourceGroup", "tenant-auth"),
+            ("layer", "roads-auth")
+        ], checks);
+    }
+
+    /// <summary>资源组或图层独立授权失败时均拒绝访问。</summary>
+    [Theory]
+    [InlineData("main")]
+    [InlineData("roads")]
+    public async Task DeniedResourceGroupOrLayerBlocksSelection(string denied)
+    {
+        using var snapshot = CreateSnapshot();
+        var checks = new List<string>();
+        var service = new RuntimeLayerQueryService(snapshot, (_, resource) =>
+        {
+            checks.Add(resource);
+            return Task.FromResult(resource != denied);
+        });
+
+        var error = await Assert.ThrowsAsync<RuntimeSelectionException>(() =>
+            service.SelectAsync(["roads"], ServiceType.WMS));
+        Assert.Equal("LayerNotDefined", error.Code);
+        Assert.Equal(denied == "main" ? ["main"] : new[] { "main", "roads" }, checks);
+    }
+
     /// <summary>矢量源不能以栅格符号器进行绘制，选择阶段返回样式错误。</summary>
     [Fact]
     public async Task RejectsStyleIncompatibleWithSourceKind()
@@ -361,6 +596,31 @@ public class RuntimeSelectionTests
         Assert.Equal("The requested filter is not supported.", error.Message);
     }
 
+    /// <summary>查询目标在权限检查后拒绝图层组和不可查询的图层。</summary>
+    [Fact]
+    public async Task FeatureInfoSelectionRejectsGroupsAndNonQueryableLayersAfterAuthorization()
+    {
+        using var vector = CreateSnapshot(qualifiedGroup: true, independentAuthorization: true);
+        var permitted = new RuntimeLayerQueryService(vector, (_, _) => Task.FromResult(true));
+        var groupError = await Assert.ThrowsAsync<RuntimeSelectionException>(() =>
+            permitted.SelectTargetsAsync([new RuntimeLayerTarget("main:roads-group", null, null)],
+                ServiceType.WMS, queryableLayersOnly: true));
+        Assert.Equal("LayerNotQueryable", groupError.Code);
+
+        var denied = new RuntimeLayerQueryService(vector, (_, _) => Task.FromResult(false));
+        var deniedError = await Assert.ThrowsAsync<RuntimeSelectionException>(() =>
+            denied.SelectTargetsAsync([new RuntimeLayerTarget("main:roads-group", null, null)],
+                ServiceType.WMS, queryableLayersOnly: true));
+        Assert.Equal("LayerNotDefined", deniedError.Code);
+
+        using var raster = CreateSnapshot(sourceKind: SourceDataKind.Tile);
+        var rasterService = new RuntimeLayerQueryService(raster);
+        var rasterError = await Assert.ThrowsAsync<RuntimeSelectionException>(() =>
+            rasterService.SelectTargetsAsync([new RuntimeLayerTarget("roads", null, null)],
+                ServiceType.WMS, queryableLayersOnly: true));
+        Assert.Equal("LayerNotQueryable", rasterError.Code);
+    }
+
     /// <summary>PostGIS 请求过滤中的非法字段在选择阶段被拒绝，无需打开数据源。</summary>
     [Fact]
     public async Task RejectsInvalidPostgisFilterBeforeOpeningReader()
@@ -377,7 +637,9 @@ public class RuntimeSelectionTests
         VisibleLimit? groupVisible = null, SourceDataKind sourceKind = SourceDataKind.Vector,
         string groupName = "roads-group", bool richSelection = false, bool layerEnabled = true,
         bool groupEnabled = true, bool unrestrictedServices = false, bool groupWmtsOnly = false,
-        ISourceProvider sourceProvider = null)
+        ISourceProvider sourceProvider = null, IImageRenderBackend backend = null,
+        bool unsupportedSymbolizer = false, bool supportedSymbolizer = false,
+        bool independentAuthorization = false)
     {
         var provider = sourceProvider ?? new FakeProvider(sourceKind, richSelection);
         var catalog = new SourceCatalog(
@@ -394,11 +656,18 @@ public class RuntimeSelectionTests
             ImmutableDictionary<string, ISourceProvider>.Empty.Add("roads", provider),
             [provider], null, [], null);
         var style = new StyleSheet([new StyleRule { Id = "roads-style", Name = "roads-style",
-                Symbolizers = incompatibleStyle ? [new RasterSymbolizer()] : [] }],
+                Symbolizers = incompatibleStyle ? [new RasterSymbolizer()] :
+                    unsupportedSymbolizer ? [new SpriteFillSymbolizer()] :
+                    supportedSymbolizer ? [new FillSymbolizer()] : [] }],
             "roads-style");
         var model = new ConfigurationModel(
             ImmutableDictionary<string, ResourceGroupDefinition>.Empty.Add("main",
-                new ResourceGroupDefinition { Id = "main", Name = "main" }),
+                new ResourceGroupDefinition
+                {
+                    Id = "main",
+                    Name = "main",
+                    AuthorizationResourceId = independentAuthorization ? "tenant-auth" : null
+                }),
             catalog,
             ImmutableDictionary<string, StyleSheet>.Empty.Add("roads-style", style),
             ImmutableDictionary<string, LayerDefinition>.Empty.Add("roads", new LayerDefinition
@@ -406,6 +675,7 @@ public class RuntimeSelectionTests
                 Id = "roads",
                 Name = "roads",
                 ResourceGroupId = "main",
+                AuthorizationResourceId = independentAuthorization ? "roads-auth" : null,
                 DataBinding = new LayerDataBinding { SourceId = "roads" },
                 AvailableStyles = ["roads-style"],
                 DefaultStyleSheetId = "roads-style",
@@ -419,6 +689,7 @@ public class RuntimeSelectionTests
                     Id = groupName,
                     Name = groupName,
                     ResourceGroupId = qualifiedGroup ? "main" : null,
+                    AuthorizationResourceId = independentAuthorization ? "group-auth" : null,
                     VisibleLimit = groupVisible,
                     LayerIds = ["roads", "roads"],
                     Services = unrestrictedServices ? ImmutableHashSet<ServiceType>.Empty :
@@ -440,7 +711,15 @@ public class RuntimeSelectionTests
                 model.Layers.SetItem("roads", roads).Add("land", land),
                 model.Groups.SetItem(groupName, group));
         }
-        return new RuntimeSnapshotBuilder().Build(model, 1);
+        try
+        {
+            return new RuntimeSnapshotBuilder().Build(model, 1, backend: backend);
+        }
+        catch
+        {
+            catalog.Dispose();
+            throw;
+        }
     }
 
     private sealed class FakeProvider(SourceDataKind sourceKind, bool supportsRequestFilter) : ISourceProvider
@@ -448,7 +727,14 @@ public class RuntimeSelectionTests
         public string ProviderId => "postgis";
         public SourceDataKind DataKind => sourceKind;
         public bool SupportsRequestFilter => supportsRequestFilter;
-        public void ValidateRequestFilter(string filter) => Newtonsoft.Json.Linq.JObject.Parse(filter);
+        public void ValidateRequestFilter(string filter)
+        {
+            try { Newtonsoft.Json.Linq.JObject.Parse(filter); }
+            catch (Newtonsoft.Json.JsonException exception)
+            {
+                throw new ArgumentException("Invalid filter.", exception);
+            }
+        }
         public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
             CancellationToken cancellationToken) => throw new System.NotSupportedException();
         public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info,

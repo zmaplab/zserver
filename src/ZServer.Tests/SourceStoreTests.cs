@@ -7,8 +7,8 @@ using Xunit;
 using ZMap.Model;
 using ZMap.Source;
 using ZMap.Source.ShapeFile;
-using ZServer.Secrets;
-using ZServer.Store;
+using ZMap.Configuration;
+using ZMap.Configuration.Stores;
 
 namespace ZServer.Tests;
 

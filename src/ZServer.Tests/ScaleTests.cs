@@ -1,4 +1,3 @@
-using System;
 using NetTopologySuite.Geometries;
 using Xunit;
 using ZMap.Infrastructure;

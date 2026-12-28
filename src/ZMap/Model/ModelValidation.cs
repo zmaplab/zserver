@@ -1,8 +1,4 @@
-using System;
-using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Linq;
-using System.Text.RegularExpressions;
 
 namespace ZMap.Model;
 
@@ -236,6 +232,12 @@ public static class ModelValidation
                     }
                 }
                 ValidateSourceSrid(database.SourceSrid, path);
+                if (!IsSupportedOverlapOperator(database.OverlapOperator))
+                {
+                    throw Error($"{path}.overlapOperator", "invalid",
+                        "overlapOperator must be '&&' or 'ST_Intersects'.");
+                }
+
                 break;
 
             case FileSourceDefinition file:
@@ -590,9 +592,9 @@ public static class ModelValidation
 
         if (value.MaxValue.HasValue)
         {
-            if (!double.IsFinite(value.MaxValue.Value) || value.MaxValue.Value <= 0)
+            if (!double.IsFinite(value.MaxValue.Value) || value.MaxValue.Value < 0)
             {
-                throw Error($"{path}.max", "range", "visible limit maximum must be finite and greater than zero.");
+                throw Error($"{path}.max", "range", "visible limit maximum must be finite and non-negative.");
             }
         }
 
@@ -679,6 +681,12 @@ public static class ModelValidation
         {
             throw Error(path, "range", "extent must be finite and have a positive width and height.");
         }
+    }
+
+    private static bool IsSupportedOverlapOperator(string value)
+    {
+        return string.IsNullOrWhiteSpace(value) || value == "&&" ||
+               string.Equals(value, "ST_Intersects", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void ValidateSourceSrid(int? sourceSrid, string path)

@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,17 +7,14 @@ using Newtonsoft.Json.Linq;
 using SkiaSharp;
 using Xunit;
 using ZMap;
+using ZMap.Engine.Rendering;
+using ZMap.Engine.Runtime;
 using ZMap.Infrastructure;
-using ZMap.Model;
-using ZMap.Ogc;
 using ZMap.Renderer.SkiaSharp;
-using ZMap.Runtime;
 using ZMap.Source;
 using ZMap.Source.CloudOptimizedGeoTIFF;
 using ZMap.Style;
-using ZServer.Rendering;
-using ZServer.Runtime;
-using ZServer.Model;
+using ZMap.Configuration;
 using ZServer.Secrets;
 
 namespace ZServer.Tests;
@@ -101,7 +96,7 @@ public class CogFixtureTests
         var sourceExtent = cropped ? new Envelope(64, 448, 64, 448) : new Envelope(0, 512, 0, 512);
         var viewport = new Viewport
         {
-            Extent = sourceExtent.Transform(3857, outputSrid), Width = 512, Height = 512, Transparent = true
+            Extent = sourceExtent.Transform(3857, outputSrid), Width = 512, Height = 512
         };
         var store = new ConfigurationModelStore([new CogSourceProvider()], new EnvironmentSecretResolver());
         var model = await store.BuildAsync([CogConfiguration(path, "missing", "cog")]);
@@ -116,8 +111,7 @@ public class CogFixtureTests
         var zoom = new Zoom(sourceReader.GridSet.GridLevels["0"].ScaleDenominator, ZoomUnits.Scale);
         var sheet = layer.DefaultStyleSheet;
         var request = new RenderRequest([new RuntimeLayerSelection(layer, sheet, null, 0)], 1,
-            viewport, outputSrid, zoom, "image/png", true, null, 1, ImmutableDictionary<string, object>.Empty,
-            CancellationToken.None);
+            viewport, outputSrid, zoom, "image/png", true, null, CancellationToken.None);
         var renderer = new RenderService(new SkiaImageRenderBackend());
         await using var newOutput = await renderer.RenderAsync(request);
         using var newBitmap = SKBitmap.Decode(newOutput);

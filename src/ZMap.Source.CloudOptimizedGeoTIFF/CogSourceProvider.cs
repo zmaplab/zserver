@@ -1,13 +1,5 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using NetTopologySuite.Geometries;
 using TagImageFileFormat;
 using ZMap.Model;
-using ZMap.Source;
 using ZMap.TileGrid;
 using ProjNet.CoordinateSystems;
 
@@ -23,7 +15,7 @@ namespace ZMap.Source.CloudOptimizedGeoTIFF;
 public sealed class CogSourceProvider : ISourceProvider, IDisposable
 {
     private readonly Dictionary<string, COGGeoTiffSource> _prototypes = new(StringComparer.Ordinal);
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private int _disposed;
 
     /// <summary>
@@ -35,6 +27,9 @@ public sealed class CogSourceProvider : ISourceProvider, IDisposable
     /// 数据读取形态。
     /// </summary>
     public SourceDataKind DataKind => SourceDataKind.Tile;
+
+    /// <summary>配置存储类型。</summary>
+    public SourceStorageKind StorageKind => SourceStorageKind.File;
 
     /// <summary>
     /// 发现 COG 的 SRID、范围、波段数、矩阵集与格式。
@@ -181,7 +176,7 @@ public sealed class CogSourceProvider : ISourceProvider, IDisposable
         using var stream = File.OpenRead(file);
         var tiff = TIFF.Load(stream);
         var directory = tiff.ImageFileDirectories.FirstOrDefault();
-        return directory == null || directory.SamplesPerPixel <= 0 ? null : (int)directory.SamplesPerPixel;
+        return directory == null || directory.SamplesPerPixel <= 0 ? null : directory.SamplesPerPixel;
     }
 
     private sealed class CogTileReader : ISpatialTileReader

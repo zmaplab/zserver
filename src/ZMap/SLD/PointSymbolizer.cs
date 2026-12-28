@@ -14,11 +14,10 @@ public class PointSymbolizer : Symbolizer
 
     public override object Accept(IStyleVisitor visitor, object extraData)
     {
-        var symbolStyle = new ZMap.Style.MarkerSymbolizer
+        var symbolStyle = new MarkerSymbolizer
         {
-            MinZoom = 0,
-            MaxZoom = Defaults.MaxZoomValue,
-            Filter = CSharpExpressionV2.Create<bool?>(null)
+            Filter = CSharpExpression.Create<bool?>(null),
+            GeometryApplicability = GeometryApplicability.Point
         };
         visitor.Push(symbolStyle);
         visitor.Visit(Graphic, extraData);

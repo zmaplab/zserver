@@ -17,8 +17,9 @@ namespace ZMap.Source.ShapeFile;
 
 public class SpatialIndexFactory
 {
+    // 保留 v3 的 LZ4 Block 压缩格式，已有 .sidx 缓存可直接读取；索引结构已知，无需 Typeless。
     private static readonly MessagePackSerializerOptions SerializerOptions =
-        MessagePackSerializer.Typeless.DefaultOptions.WithCompression(MessagePackCompression.Lz4Block);
+        MessagePackSerializerOptions.Default.WithLz4Block();
 
     private static readonly Lazy<ILogger> Logger = new(Log.CreateLogger<SpatialIndexFactory>());
 
@@ -29,25 +30,39 @@ public class SpatialIndexFactory
 
         var sidxPath = Path.ChangeExtension(shapeFile, ".sidx");
 
-        if (!File.Exists(sidxPath))
+        if (File.Exists(sidxPath) &&
+            File.GetLastWriteTimeUtc(sidxPath) >= File.GetLastWriteTimeUtc(shapeFile))
         {
-            List<SpatialIndexItem> entries;
             try
             {
-                entries = GetAllFeatureBoundingBoxes(reader).ToList();
+                return Load(sidxPath, type);
             }
-            catch (Exception e)
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
-                Logger.Value.LogError(e, "加载空间索引失败， 矢量文件： {ShapeFile}", shapeFile);
-                entries = new List<SpatialIndexItem>();
+                Logger.Value.LogWarning(e, "空间索引缓存不可用，将重新构建：{ShapeFile}", shapeFile);
             }
+        }
 
-            tree = CreateSpatialIndex(type, entries);
+        List<SpatialIndexItem> entries;
+        try
+        {
+            entries = GetAllFeatureBoundingBoxes(reader).ToList();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            Logger.Value.LogError(e, "加载空间索引失败， 矢量文件： {ShapeFile}", shapeFile);
+            entries = new List<SpatialIndexItem>();
+        }
+
+        tree = CreateSpatialIndex(type, entries);
+        try
+        {
             Save(entries, sidxPath);
         }
-        else
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            tree = Load(sidxPath, type);
+            // 原始数据目录可能只读，索引仍可在当前快照内存中使用。
+            Logger.Value.LogWarning(e, "无法写入空间索引缓存：{IndexPath}", sidxPath);
         }
 
         return tree;
@@ -55,14 +70,13 @@ public class SpatialIndexFactory
 
     private static void Save(IEnumerable<SpatialIndexItem> entries, string path)
     {
-        File.WriteAllBytes(path, MessagePackSerializer.Serialize(entries, SerializerOptions));
+        File.WriteAllBytes(path, MessagePackSerializer.Serialize(entries.ToArray(), SerializerOptions));
     }
 
     public static ISpatialIndex<SpatialIndexItem> Load(string filename, SpatialIndexType type)
     {
         using var stream = File.OpenRead(filename);
-        var entries = MessagePackSerializer.Deserialize<IEnumerable<SpatialIndexItem>>(stream,
-            SerializerOptions);
+        var entries = MessagePackSerializer.Deserialize<SpatialIndexItem[]>(stream, SerializerOptions);
         return CreateSpatialIndex(type, entries);
     }
 

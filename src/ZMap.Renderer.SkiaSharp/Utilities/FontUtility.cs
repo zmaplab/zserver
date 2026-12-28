@@ -14,7 +14,7 @@ public static class FontUtility
         SkTypefaceCache = new();
 
     public static readonly SKTypeface Default = SKTypeface.FromFamilyName("宋体");
-    public static readonly SKFont DefaultFont = SKTypeface.FromFamilyName("宋体").ToFont();
+    public static readonly SKFont DefaultFont = Default.ToFont();
 
     public static void Load()
     {
@@ -33,6 +33,11 @@ public static class FontUtility
         }
 
         var folder = Path.Combine(AppContext.BaseDirectory, "fonts");
+        if (!Directory.Exists(folder))
+        {
+            return;
+        }
+
         var ttcFiles = Directory.GetFiles(folder, "*.ttc");
         foreach (var file in ttcFiles)
         {

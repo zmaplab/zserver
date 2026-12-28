@@ -1,7 +1,6 @@
 using System.IO;
 using System.Threading.Tasks;
 using Xunit;
-using ZMap;
 using ZMap.Extensions;
 using ZMap.Renderer.SkiaSharp;
 using ZMap.Style;
@@ -21,25 +20,25 @@ public class CompositeStyleTests : BaseTests
     {
         var data = GetFeatures();
 
-        var o = CSharpExpressionV2.Create<float?>("0.5");
+        var o = CSharpExpression.Create<float?>("0.5");
         var style1 = new FillSymbolizer
         {
             Antialias = true,
             Opacity = o,
-            Color = CSharpExpressionV2.Create<string>("#3ed53e")
+            Color = CSharpExpression.Create<string>("#3ed53e")
         };
         var style2 = new LineSymbolizer
         {
-            Opacity = CSharpExpressionV2.Create<float?>("1"),
-            Width = CSharpExpressionV2.Create<int?>("2"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e"),
-            DashArray = CSharpExpressionV2.Create<float[]>("default"),
-            DashOffset = CSharpExpressionV2.Create<float?>("0"),
-            LineCap = CSharpExpressionV2.Create<string>("Round"),
-            LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Offset = CSharpExpressionV2.Create<int?>("0"),
-            Blur = CSharpExpressionV2.Create<int?>("0"),
-            Gradient = CSharpExpressionV2.Create<int?>("0")
+            Opacity = CSharpExpression.Create<float?>("1"),
+            Width = CSharpExpression.Create<int?>("2"),
+            Color = CSharpExpression.Create<string>("#3ed53e"),
+            DashArray = CSharpExpression.Create<float[]>("default"),
+            DashOffset = CSharpExpression.Create<float?>("0"),
+            LineCap = CSharpExpression.Create<string>("Round"),
+            LineJoin = CSharpExpression.Create<string>("Round"),
+            Offset = CSharpExpression.Create<int?>("0"),
+            Blur = CSharpExpression.Create<int?>("0"),
+            Gradient = CSharpExpression.Create<int?>("0")
         };
 
         var width = 1024;
@@ -69,23 +68,23 @@ public class CompositeStyleTests : BaseTests
         var style1 = new ResourceFillSymbolizer
         {
             Antialias = true,
-            Opacity = CSharpExpressionV2.Create<float?>("0.5f"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e"),
-            Uri = CSharpExpressionV2.Create<string>("shape://times")
+            Opacity = CSharpExpression.Create<float?>("0.5f"),
+            Color = CSharpExpression.Create<string>("#3ed53e"),
+            Uri = CSharpExpression.Create<string>("shape://times")
         };
         var style2 = new LineSymbolizer
         {
-            Opacity = CSharpExpressionV2.Create<float?>("1"),
-            Width = CSharpExpressionV2.Create<int?>("2"),
-            Color = CSharpExpressionV2.Create<string>("#3ed53e"),
+            Opacity = CSharpExpression.Create<float?>("1"),
+            Width = CSharpExpression.Create<int?>("2"),
+            Color = CSharpExpression.Create<string>("#3ed53e"),
 
-            DashArray = CSharpExpressionV2.Create<float[]>("default"),
-            DashOffset = CSharpExpressionV2.Create<float?>("0"),
-            LineCap = CSharpExpressionV2.Create<string>("Round"),
-            LineJoin = CSharpExpressionV2.Create<string>("Round"),
-            Offset = CSharpExpressionV2.Create<int?>("0"),
-            Blur = CSharpExpressionV2.Create<int?>("0"),
-            Gradient = CSharpExpressionV2.Create<int?>("0")
+            DashArray = CSharpExpression.Create<float[]>("default"),
+            DashOffset = CSharpExpression.Create<float?>("0"),
+            LineCap = CSharpExpression.Create<string>("Round"),
+            LineJoin = CSharpExpression.Create<string>("Round"),
+            Offset = CSharpExpression.Create<int?>("0"),
+            Blur = CSharpExpression.Create<int?>("0"),
+            Gradient = CSharpExpression.Create<int?>("0")
         };
         var width = 1024;
         var height = 1024;

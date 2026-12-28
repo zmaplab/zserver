@@ -9,13 +9,14 @@ using Newtonsoft.Json.Linq;
 using Xunit;
 using ZMap;
 using ZMap.DynamicCompiler;
+using ZMap.Engine.Runtime;
 using ZMap.Infrastructure;
 using ZMap.Model;
 using ZMap.Source;
 using ZMap.Style;
 using ZMap.TileGrid;
-using ZServer.Model;
-using ZServer.Secrets;
+using ZMap.Configuration;
+using ZServer.Store;
 
 namespace ZServer.Tests;
 
@@ -45,6 +46,49 @@ public class ConfigurationModelTests
         var model = await store.BuildAsync([config]);
         using var sources = model.Sources;
         Assert.Equal(new ModelExtent(minX, minY, maxX, maxY), model.Layers["roads"].Envelope);
+    }
+
+    /// <summary>候选模型包含从配置解析出的网格集合，快照构建默认复用该集合。</summary>
+    [Fact]
+    public async Task BuildIncludesConfiguredGridSets()
+    {
+        var config = JObject.Parse("""
+            {
+              "gridSets": {
+                "custom": {
+                  "srid": 4326,
+                  "extent": [-180, 180, -90, 90],
+                  "alignTopLeft": false,
+                  "levels": 2,
+                  "pixelSize": 0.00028,
+                  "tileSize": [256, 256],
+                  "yCoordinateFirst": false
+                }
+              }
+            }
+            """);
+        var store = new ConfigurationModelStore([new FakeVectorProvider()], new FixedSecretResolver());
+        var model = await store.BuildAsync([config]);
+        using var sources = model.Sources;
+
+        Assert.Contains(model.GridSets, gridSet => gridSet.Name == "custom");
+        var snapshot = new RuntimeSnapshotBuilder().Build(model, 1);
+        Assert.True(snapshot.TryGetGridSet("custom", out _));
+    }
+
+    /// <summary>旧配置中的空 extent 数组表示未指定范围。</summary>
+    [Fact]
+    public async Task EmptyLegacyLayerExtentMeansUnspecified()
+    {
+        var config = JObject.Parse("""
+            {
+              "sources": { "roads": { "provider": "postgis", "connectionString": "Host=test;Database=map", "tableOrView": "roads" } },
+              "layers": { "roads": { "source": "roads", "extent": [] } }
+            }
+            """);
+        var model = await new ConfigurationModelStore([new FakeVectorProvider()], new FixedSecretResolver())
+            .BuildAsync([config]);
+        Assert.Null(model.Layers["roads"].Envelope);
     }
 
     /// <summary>无效图层范围通过配置字段路径报告。</summary>
@@ -88,6 +132,7 @@ public class ConfigurationModelTests
               },
               "styleGroups": {
                 "roads-style": {
+                  "description": "Roads description",
                   "styles": [{ "type": "fill", "color": "#ffffff" }]
                 }
               },
@@ -110,9 +155,41 @@ public class ConfigurationModelTests
         Assert.Single(model.Layers);
         Assert.Single(model.Groups);
         Assert.Contains("roads-default", model.StyleSheets.Keys);
+        Assert.Equal("roads-style", model.StyleSheets["roads-default"].Name);
+        Assert.Equal("Roads description", model.StyleSheets["roads-default"].Description);
+        var mapping = Assert.Single(model.StyleMigrationDiagnostics);
+        Assert.Equal("roads-default", mapping.StyleSheetId);
+        Assert.Equal("roads-style", mapping.SourceId);
+        Assert.Equal("Roads description", mapping.Description);
         Assert.Equal("roads", model.Layers["roads"].DataBinding.SourceId);
         Assert.Equal("roads-default", model.Layers["roads"].DefaultStyleSheetId);
         Assert.Equal("main", model.Groups["transport"].ResourceGroupId);
+    }
+
+    /// <summary>合并旧样式组时保留规则说明和有序来源记录。</summary>
+    /// <returns>候选模型验证任务。</returns>
+    [Fact]
+    public async Task MergedLegacyStylesRetainDescriptionsAndSources()
+    {
+        var config = JObject.Parse("""
+            {
+              "sources": { "roads": { "provider": "postgis", "connectionString": "x", "tableOrView": "roads" } },
+              "styleGroups": {
+                "first": { "description": "First description", "styles": [] },
+                "second": { "description": "Second description", "styles": [] }
+              },
+              "layers": { "roads": { "source": "roads", "styleGroups": ["first", "second"] } }
+            }
+            """);
+        var store = new ConfigurationModelStore([new FakeVectorProvider()], new FixedSecretResolver());
+        var model = await store.BuildAsync([config]);
+        var sheet = model.StyleSheets["roads-default"];
+        Assert.Equal("roads merged styles", sheet.Name);
+        Assert.NotNull(sheet.Description);
+        Assert.Equal("First description", sheet.Rules[0].Description);
+        Assert.Equal("Second description", sheet.Rules[1].Description);
+        Assert.Equal(new[] { "first", "second" },
+            System.Linq.Enumerable.Select(model.StyleMigrationDiagnostics, item => item.SourceId));
     }
 
     /// <summary>运行时使用捕获的 SLD 内容，并拒绝错误图层及重名引用。</summary>
@@ -136,7 +213,8 @@ public class ConfigurationModelTests
         if (duplicate)
             config["styleGroups"] = JObject.Parse("""{"sld-style":{"styles":[]}}""");
         var xml = $"<StyledLayerDescriptor><Name>sld-style</Name><NamedLayer><Name>{target}</Name>" +
-                  "<UserStyle><FeatureTypeStyle><Rule><LineSymbolizer><Stroke>" +
+                  "<UserStyle><Name>user-style</Name><Description><Title>User title</Title><Abstract>User description</Abstract></Description>" +
+                  "<FeatureTypeStyle><Name>features</Name><Description><Title>Feature title</Title></Description><Rule><LineSymbolizer><Stroke>" +
                   "<SvgParameter name='stroke'>#ff0000</SvgParameter></Stroke></LineSymbolizer>" +
                   "</Rule></FeatureTypeStyle></UserStyle></NamedLayer></StyledLayerDescriptor>";
         var files = new Dictionary<string, byte[]> { ["style.sld"] = System.Text.Encoding.UTF8.GetBytes(xml) };
@@ -148,6 +226,11 @@ public class ConfigurationModelTests
             try
             {
                 Assert.Single(model.StyleSheets["roads-default"].Rules);
+                Assert.Equal(2, model.StyleMigrationDiagnostics.Length);
+                Assert.Equal("user-style", model.StyleMigrationDiagnostics[0].Name);
+                Assert.Equal("User description", model.StyleMigrationDiagnostics[0].Description);
+                Assert.Equal("features", model.StyleMigrationDiagnostics[1].Name);
+                Assert.Equal("Feature title", model.StyleMigrationDiagnostics[1].Title);
             }
             finally
             {
@@ -293,7 +376,7 @@ public class ConfigurationModelTests
         var model = await store.BuildAsync([new JObject()]);
         try
         {
-            await Assert.ThrowsAsync<System.InvalidOperationException>(() => store.BuildAsync([new JObject()]));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.BuildAsync([new JObject()]));
             Assert.Equal(0, provider.DisposeCount);
         }
         finally
@@ -309,7 +392,7 @@ public class ConfigurationModelTests
     {
         var factory = new FakeHttpClientFactory();
         var provider = new FakeVectorProvider();
-        var store = new ConfigurationModelStore([provider], new FixedSecretResolver(), factory);
+        var store = new ConfigurationModelStore([provider], new FixedSecretResolver(), new SourceRemoteClient(factory));
         var model = await store.BuildAsync([JObject.Parse("""
             {
               "sources": { "roads": { "provider": "postgis", "connectionString": "x", "tableOrView": "roads" } },
@@ -319,8 +402,8 @@ public class ConfigurationModelTests
             """)]);
         try
         {
-            Assert.Same(factory, provider.DiscoveryHttpClientFactory);
-            Assert.Same(factory, model.Sources.CreateOpenContext("roads").HttpClientFactory);
+            Assert.NotNull(provider.DiscoveryRemoteClient);
+            Assert.Same(provider.DiscoveryRemoteClient, model.Sources.CreateOpenContext("roads").RemoteClient);
         }
         finally
         {
@@ -502,6 +585,72 @@ public class ConfigurationModelTests
         Assert.Equal("layers.roads.source", error.Path);
     }
 
+    /// <summary>数据库数据源支持 overlapOperator，非法值在候选阶段拒绝。</summary>
+    [Fact]
+    public async Task ParsesDatabaseOverlapOperatorAndRejectsInvalidValue()
+    {
+        var configuration = JObject.Parse("""
+            {
+              "sources": {
+                "roads": {
+                  "provider": "postgis",
+                  "connectionString": "Host=test;Database=map",
+                  "tableOrView": "roads",
+                  "overlapOperator": "st_intersects"
+                }
+              },
+              "layers": { "roads": { "source": "roads" } }
+            }
+            """);
+        var model = await new ConfigurationModelStore([new FakeVectorProvider()], new FixedSecretResolver())
+            .BuildAsync([configuration]);
+        try
+        {
+            var source = Assert.IsType<DatabaseSourceDefinition>(model.Sources.Sources["roads"]);
+            Assert.Equal("ST_Intersects", source.OverlapOperator);
+        }
+        finally
+        {
+            model.Sources.Dispose();
+        }
+
+        configuration["sources"]["roads"]["overlapOperator"] = "&&&";
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() =>
+            new ConfigurationModelStore([new FakeVectorProvider()], new FixedSecretResolver())
+                .BuildAsync([configuration]));
+        Assert.Equal("sources.roads.overlapOperator", error.Path);
+    }
+
+    /// <summary>旧图层 sourceOverlapOperator 被拒绝时给出可执行的迁移字段说明。</summary>
+    [Fact]
+    public async Task RejectsLegacySourceOverlapOperatorWithMigrationGuidance()
+    {
+        var configuration = JObject.Parse("""
+            {
+              "sources": {
+                "roads": {
+                  "provider": "postgis",
+                  "connectionString": "Host=test;Database=map",
+                  "tableOrView": "roads"
+                }
+              },
+              "layers": {
+                "roads": {
+                  "source": "roads",
+                  "sourceOverlapOperator": "ST_Intersects"
+                }
+              }
+            }
+            """);
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() =>
+            new ConfigurationModelStore([new FakeVectorProvider()], new FixedSecretResolver())
+                .BuildAsync([configuration]));
+        Assert.Equal("layers.roads.sourceOverlapOperator", error.Path);
+        Assert.Equal("migration", error.Code);
+        Assert.Contains("sources.roads.overlapOperator", error.Message, StringComparison.Ordinal);
+        Assert.Contains("ST_Intersects", error.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>尚未安全转换的旧过滤和源覆盖字段必须在候选阶段拒绝。</summary>
     [Theory]
     [InlineData("definitionFilter")]
@@ -519,19 +668,22 @@ public class ConfigurationModelTests
         };
         var error = await Assert.ThrowsAsync<ModelValidationException>(() =>
             new ConfigurationModelStore([new FakeVectorProvider()], new FixedSecretResolver()).BuildAsync([config]));
-        Assert.Equal($"layers.roads.{field}", error.Path);
+        var expectedField = field.Equals("sourceWHERE", StringComparison.OrdinalIgnoreCase)
+            ? "sourceWhere"
+            : field;
+        Assert.Equal($"layers.roads.{expectedField}", error.Path);
     }
 
-    /// <summary>支持固定过滤的 Provider 在候选阶段验证各字段，且请求不能覆盖组合结果。</summary>
+    /// <summary>固定过滤只来自 sourceWhere，并在候选阶段验证。</summary>
     [Fact]
-    public async Task ValidatedLegacyFiltersArePreservedPerLayer()
+    public async Task ValidatedFixedFiltersArePreservedPerLayer()
     {
         var provider = new FakeVectorProvider { SupportsFixedFiltering = true };
         var config = JObject.Parse("""
             {
               "sources":{"roads":{"provider":"postgis","connectionString":"x","tableOrView":"roads"}},
               "layers":{
-                "restricted":{"source":"roads","sourceWhere":"kind = 1","definitionFilter":"status = 2"},
+                "restricted":{"source":"roads","sourceWhere":"kind = 1"},
                 "other":{"source":"roads"}
               }
             }
@@ -539,9 +691,9 @@ public class ConfigurationModelTests
         var model = await new ConfigurationModelStore([provider], new FixedSecretResolver()).BuildAsync([config]);
         try
         {
-            Assert.Equal("kind = 1 AND status = 2", model.Layers["restricted"].DataBinding.LegacyFixedFilter);
-            Assert.Null(model.Layers["other"].DataBinding.LegacyFixedFilter);
-            Assert.Equal(3, provider.FixedFilterChecks);
+            Assert.Equal("kind = 1", model.Layers["restricted"].DataBinding.FixedFilter);
+            Assert.Null(model.Layers["other"].DataBinding.FixedFilter);
+            Assert.Equal(1, provider.FixedFilterChecks);
         }
         finally { model.Sources.Dispose(); }
     }
@@ -758,35 +910,24 @@ public class ConfigurationModelTests
         Assert.Equal("sources.roads.sourceSrid", error.Path);
     }
 
-    /// <summary>固定 JSON 过滤只能由声明支持的 Provider 接收，非法配置必须在候选阶段拒绝。</summary>
-    [Theory]
-    [InlineData(false, true, "unsupported")]
-    [InlineData(true, false, "invalid")]
-    [InlineData(true, true, null)]
-    public async Task ConfiguredFilterRequiresProviderSupportAndJson(bool supported, bool valid, string errorCode)
+    /// <summary>请求过滤不能写入图层配置，必须从请求接口传入。</summary>
+    [Fact]
+    public async Task ConfiguredFilterMustComeFromRequest()
     {
-        var provider = new FakeVectorProvider { SupportsFiltering = supported };
         var layer = new JObject
         {
             ["source"] = "roads",
-            ["filter"] = valid ? """{"Field":"kind","Operator":"Equal","Value":1}""" : "not-json"
+            ["filter"] = """{"Field":"kind","Operator":"Equal","Value":1}"""
         };
         var config = new JObject
         {
             ["sources"] = JObject.Parse("""{"roads":{"provider":"postgis","connectionString":"x","tableOrView":"roads"}}"""),
             ["layers"] = new JObject { ["roads"] = layer }
         };
-        var store = new ConfigurationModelStore([provider], new FixedSecretResolver());
-        if (errorCode != null)
-        {
-            var error = await Assert.ThrowsAsync<ModelValidationException>(() => store.BuildAsync([config]));
-            Assert.Equal("layers.roads.filter", error.Path);
-            Assert.Equal(errorCode, error.Code);
-            return;
-        }
-        var model = await store.BuildAsync([config]);
-        try { Assert.Equal(layer.Value<string>("filter"), model.Layers["roads"].DataBinding.DefinitionFilter); }
-        finally { model.Sources.Dispose(); }
+        var store = new ConfigurationModelStore([new FakeVectorProvider()], new FixedSecretResolver());
+        var error = await Assert.ThrowsAsync<ModelValidationException>(() => store.BuildAsync([config]));
+        Assert.Equal("layers.roads.filter", error.Path);
+        Assert.Equal("unsupported", error.Code);
     }
 
     /// <summary>图层和组的可见范围按指定单位与半开边界进入运行时模型。</summary>
@@ -919,7 +1060,7 @@ public class ConfigurationModelTests
         Assert.Equal(expectedPath, error.Path);
     }
 
-    private sealed class FakeTileProvider(bool spatial) : ISourceProvider, System.IDisposable
+    private sealed class FakeTileProvider(bool spatial) : ISourceProvider, IDisposable
     {
         public int OpenCount { get; private set; }
         public int ReaderDisposeCount { get; private set; }
@@ -985,11 +1126,11 @@ public class ConfigurationModelTests
         }
     }
 
-    private sealed class FakeVectorProvider(string providerId = "postgis") : ISourceProvider, System.IDisposable
+    private sealed class FakeVectorProvider(string providerId = "postgis") : ISourceProvider, IDisposable
     {
         public int DisposeCount { get; private set; }
         public bool ThrowOnDispose { get; init; }
-        public IHttpClientFactory DiscoveryHttpClientFactory { get; private set; }
+        public ISourceRemoteClient DiscoveryRemoteClient { get; private set; }
         public SourceDataKind Kind { get; init; } = SourceDataKind.Vector;
         public bool SupportsOrdering { get; init; }
         public bool SupportsFiltering { get; init; }
@@ -1001,10 +1142,17 @@ public class ConfigurationModelTests
         public SourceDataKind DataKind => Kind;
         public bool SupportsOrderBy => SupportsOrdering;
         public bool SupportsRequestFilter => SupportsFiltering;
-        public void ValidateRequestFilter(string filter) => JObject.Parse(filter);
-        public bool SupportsLegacyFixedFilter => SupportsFixedFiltering;
+        public void ValidateRequestFilter(string filter)
+        {
+            try { JObject.Parse(filter); }
+            catch (Newtonsoft.Json.JsonException exception)
+            {
+                throw new ArgumentException("Invalid filter.", exception);
+            }
+        }
+        public bool SupportsFixedFilter => SupportsFixedFiltering;
         public bool SupportsSourceProperties => SupportsProperties;
-        public void ValidateLegacyFixedFilter(string filter, SourceInfo info)
+        public void ValidateFixedFilter(string filter, SourceInfo info)
         {
             if (string.IsNullOrWhiteSpace(filter)) throw new ArgumentException("filter is empty");
             FixedFilterChecks++;
@@ -1013,13 +1161,13 @@ public class ConfigurationModelTests
         public void Dispose()
         {
             DisposeCount++;
-            if (ThrowOnDispose) throw new System.InvalidOperationException("Simulated disposal failure.");
+            if (ThrowOnDispose) throw new InvalidOperationException("Simulated disposal failure.");
         }
 
         public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
             CancellationToken cancellationToken)
         {
-            DiscoveryHttpClientFactory = context.HttpClientFactory;
+            DiscoveryRemoteClient = context.RemoteClient;
             var srid = definition is DatabaseSourceDefinition database
                 ? database.SourceSrid ?? 4326
                 : 4326;
@@ -1034,7 +1182,7 @@ public class ConfigurationModelTests
         public Task<ISourceReader> OpenAsync(SourceDefinition definition, SourceInfo info,
             SourceOpenContext context, CancellationToken cancellationToken)
         {
-            throw new System.NotSupportedException();
+            throw new NotSupportedException();
         }
     }
 

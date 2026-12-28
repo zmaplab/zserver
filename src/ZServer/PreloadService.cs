@@ -1,19 +1,15 @@
 using System;
-using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using ZMap.Model;
 using ZMap.Source;
-using ZMap.Source.ShapeFile;
-using ZMap.TileGrid;
 
 namespace ZServer;
 
-public class PreloadService(ILogger<PreloadService> logger) : IHostedService
+public class PreloadService(IVectorFilePreloader preloader, ILogger<PreloadService> logger) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -33,7 +29,7 @@ public class PreloadService(ILogger<PreloadService> logger) : IHostedService
 
     private async Task LoadAllShapes(CancellationToken cancellationToken)
     {
-        await LoadDirectory(Path.Combine(AppContext.BaseDirectory, "shapes"), cancellationToken);
+        await LoadDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shapes"), cancellationToken);
     }
 
     private async Task LoadDirectory(string directory, CancellationToken cancellationToken)
@@ -72,21 +68,7 @@ public class PreloadService(ILogger<PreloadService> logger) : IHostedService
     {
         logger.LogInformation("开始加载矢量文件: {Path}", path);
         cancellationToken.ThrowIfCancellationRequested();
-        using var provider = new ShapeFileSourceProvider();
-        var definition = new FileSourceDefinition { Id = "preload", Name = "preload", Uri = path, Format = "shapefile" };
-        var context = SourceOpenContext.ForFiles();
-        var info = await provider.DiscoverAsync(definition, context, cancellationToken);
-        await using var reader = (IVectorReader)await provider.OpenAsync(definition, info, context, cancellationToken);
-        afterLoad?.Invoke(reader);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var request = new VectorReadRequest(GridSetFactory.GeographicWorld.ToModelExtent(),
-            null, ImmutableArray<string>.Empty, null, null, null);
-        await foreach (var feature in reader.QueryAsync(request, cancellationToken))
-        {
-            feature?.Dispose();
-        }
-
+        await preloader.PreloadAsync(path, cancellationToken, afterLoad);
         logger.LogInformation("加载矢量文件 {Path} 成功", path);
     }
 

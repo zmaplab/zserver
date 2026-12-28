@@ -6,12 +6,12 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using NetTopologySuite.Geometries;
 using SkiaSharp;
 using Xunit;
 using ZMap;
+using ZMap.Engine.Rendering;
+using ZMap.Engine.Runtime;
 using ZMap.Model;
 using ZMap.Rendering;
 using ZMap.Renderer.SkiaSharp;
@@ -19,8 +19,6 @@ using ZMap.Runtime;
 using ZMap.Source;
 using ZMap.Style;
 using ZMap.TileGrid;
-using ZServer.Rendering;
-using ZServer.Runtime;
 
 namespace ZServer.Tests;
 
@@ -82,6 +80,18 @@ public class RenderServiceTests
         Assert.Equal(1, backend.TargetsCreated);
         Assert.Equal(1, backend.TargetsDisposed);
         stream.Dispose();
+    }
+
+    /// <summary>引擎接受不可定位的编码输出流，交由协议层按流式响应处理。</summary>
+    [Fact]
+    public async Task NonSeekableEncodedStreamIsReturnedToCaller()
+    {
+        var backend = new FakeBackend { ReturnNonSeekable = true };
+        await using var stream = await new RenderService(backend).RenderAsync(CreateRequest(CancellationToken.None));
+
+        Assert.False(stream.CanSeek);
+        Assert.Equal("encoded", await new StreamReader(stream).ReadToEndAsync());
+        Assert.Equal(1, backend.TargetsDisposed);
     }
 
     /// <summary>后端返回空编码流时拒绝成功输出并释放流与绘制目标。</summary>
@@ -205,9 +215,9 @@ public class RenderServiceTests
         var disposed = false;
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
-            await using var context = new ZServer.Rendering.RenderContext(request, backend.CreateTarget(
-                new RenderTargetDescriptor(32, 32, request.Viewport.Extent.ToModelExtent(), 4326,
-                    "image/png", true, "#000000", 1)));
+            await using var context = new RenderContext(request, backend.CreateTarget(
+                new RenderTargetDescriptor(32, 32, request.Viewport.Extent.ToModelExtent(),
+                    true, "#000000")));
             context.Track(new AsyncResource(() => disposed = true));
             context.Track(new AsyncResource(() => throw new InvalidOperationException("dispose failure")));
             throw new InvalidOperationException("render failure");
@@ -227,35 +237,38 @@ public class RenderServiceTests
         Assert.True(stream.Length > 0);
     }
 
-    /// <summary>运行时从依赖注入容器解析 Skia 渲染后端。</summary>
-    [Fact]
-    public void RuntimeBackendIsRegistered()
-    {
-        var services = new ServiceCollection();
-        services.AddZServer(new ConfigurationBuilder().Build());
-        using var provider = services.BuildServiceProvider();
-        using var scope = provider.CreateScope();
-
-        Assert.IsType<SkiaImageRenderBackend>(scope.ServiceProvider.GetRequiredService<IImageRenderBackend>());
-    }
-
     /// <summary>V2 目标直接绘制矢量面，真实编码像素保留颜色与透明背景。</summary>
     [Fact]
     public void SkiaTargetDrawsVectorSymbolizerWithExpectedPixels()
     {
-        var extent = new Envelope(0, 10, 0, 10);
         var geometry = new GeometryFactory().ToGeometry(new Envelope(2, 8, 2, 8));
         var descriptor = new RenderTargetDescriptor(32, 32, new ModelExtent(0, 0, 10, 10),
-            4326, "image/png", true, "#000000", 1);
-        var symbolizer = new FillSymbolizer { Color = StyleValueFactory.Constant("#c73412") };
+            true, "#000000");
         using var target = new SkiaImageRenderBackend().CreateTarget(descriptor);
-        target.Draw(geometry, symbolizer, new ExpressionContext(), CancellationToken.None);
+        target.Draw(geometry, new EvaluatedFillSymbolizer(
+            "#c73412", 1, true, null, null, null, null, false), CancellationToken.None);
         using var stream = target.Encode("image/png", false, CancellationToken.None);
         using var bitmap = SKBitmap.Decode(stream);
 
         Assert.NotNull(bitmap);
         Assert.Equal(new SKColor(0xc7, 0x34, 0x12, 0xff), bitmap.GetPixel(16, 16));
         Assert.Equal(0, bitmap.GetPixel(0, 0).Alpha);
+    }
+
+    /// <summary>Skia 后端可以直接消费已求值参数，不需要执行样式表达式。</summary>
+    [Fact]
+    public void SkiaTargetConsumesEvaluatedParameters()
+    {
+        var geometry = new GeometryFactory().ToGeometry(new Envelope(2, 8, 2, 8));
+        var descriptor = new RenderTargetDescriptor(32, 32, new ModelExtent(0, 0, 10, 10),
+            true, "#000000");
+        using var target = new SkiaImageRenderBackend().CreateTarget(descriptor);
+        var evaluatedTarget = Assert.IsAssignableFrom<IEvaluatedRenderTarget>(target);
+        evaluatedTarget.Draw(geometry, new EvaluatedFillSymbolizer(
+            "#c73412", 1, true, null, null, null, null, false), CancellationToken.None);
+        using var stream = target.Encode("image/png", false, CancellationToken.None);
+        using var bitmap = SKBitmap.Decode(stream);
+        Assert.Equal(new SKColor(0xc7, 0x34, 0x12, 0xff), bitmap.GetPixel(16, 16));
     }
 
     /// <summary>Skia 矢量输出与旧目标记录的完整 RGBA 像素基线一致。</summary>
@@ -268,11 +281,10 @@ public class RenderServiceTests
         var extent = new Envelope(0, 10, 0, 10);
         var geometry = new GeometryFactory().ToGeometry(new Envelope(2, 8, 2, 8));
         var descriptor = new RenderTargetDescriptor(32, 32, new ModelExtent(0, 0, 10, 10),
-            4326, "image/png", transparent, "0x112233", 1);
-        var symbolizer = new FillSymbolizer { Color = StyleValueFactory.Constant("#c73412") };
-        var context = new ExpressionContext();
+            transparent, "0x112233");
         using var target = new SkiaImageRenderBackend().CreateTarget(descriptor);
-        target.Draw(geometry, symbolizer, context, CancellationToken.None);
+        target.Draw(geometry, new EvaluatedFillSymbolizer(
+            "#c73412", 1, true, null, null, null, null, false), CancellationToken.None);
         using var newStream = target.Encode("image/png", false, CancellationToken.None);
         using var newBitmap = SKBitmap.Decode(newStream);
 
@@ -291,23 +303,22 @@ public class RenderServiceTests
     {
         var geometry = new GeometryFactory().ToGeometry(new Envelope(2, 8, 2, 8));
         var descriptor = new RenderTargetDescriptor(16, 16, new ModelExtent(0, 0, 10, 10),
-            4326, "image/png", true, "#000000", 1);
+            true, "#000000");
         using var target = new SkiaImageRenderBackend().CreateTarget(descriptor);
+        var evaluatedTarget = Assert.IsAssignableFrom<IEvaluatedRenderTarget>(target);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() =>
-            target.Draw(geometry, new FillSymbolizer(), new ExpressionContext(), cancellation.Token));
+            evaluatedTarget.Draw(geometry, new EvaluatedFillSymbolizer(
+                "#000000", 1, true, null, null, null, null, false), cancellation.Token));
         Assert.Throws<NotSupportedException>(() =>
-            target.Draw(geometry, new UnsupportedVectorSymbolizer(), new ExpressionContext(), CancellationToken.None));
+            evaluatedTarget.Draw(geometry, new UnsupportedEvaluatedSymbolizer(), CancellationToken.None));
         using var stream = target.Encode("image/png", false, CancellationToken.None);
         using var bitmap = SKBitmap.Decode(stream);
         Assert.Equal(0, bitmap.GetPixel(8, 8).Alpha);
     }
 
-    private sealed class UnsupportedVectorSymbolizer : Symbolizer
-    {
-        public override SymbolizerKind Kind => SymbolizerKind.Vector;
-    }
+    private sealed record UnsupportedEvaluatedSymbolizer : EvaluatedSymbolizer;
 
     /// <summary>请求中首个图层位于最上方，与旧 Map 的倒序叠放保持一致。</summary>
     [Fact]
@@ -318,7 +329,7 @@ public class RenderServiceTests
         var request = CreateRequest(CancellationToken.None) with
         {
             Selections = [top, bottom],
-            Viewport = new Viewport { Width = 4, Height = 4, Extent = new Envelope(0, 1, 0, 1), Transparent = true }
+            Viewport = new Viewport { Width = 4, Height = 4, Extent = new Envelope(0, 1, 0, 1) }
         };
         await using var stream = await new RenderService(new SkiaImageRenderBackend())
             .RenderAsync(request);
@@ -346,7 +357,7 @@ public class RenderServiceTests
         var request = CreateRequest(CancellationToken.None) with
         {
             Selections = [top, bottom],
-            Viewport = new Viewport { Width = 32, Height = 32, Extent = new Envelope(0, 1, 0, 1), Transparent = true }
+            Viewport = new Viewport { Width = 32, Height = 32, Extent = new Envelope(0, 1, 0, 1) }
         };
         await using var stream = await new RenderService(new SkiaImageRenderBackend()).RenderAsync(request);
         using var bitmap = SKBitmap.Decode(stream);
@@ -372,7 +383,7 @@ public class RenderServiceTests
                 Selections = [CreateSolidLayer("concurrent-" + index, red, blue)],
                 Viewport = new Viewport
                 {
-                    Width = 32, Height = 32, Extent = new Envelope(0, 1, 0, 1), Transparent = true
+                    Width = 32, Height = 32, Extent = new Envelope(0, 1, 0, 1)
                 }
             };
             await using var stream = await renderer.RenderAsync(request);
@@ -395,7 +406,7 @@ public class RenderServiceTests
         var request = CreateRequest(CancellationToken.None) with
         {
             Selections = [selection],
-            Viewport = new Viewport { Width = 8, Height = 8, Extent = new Envelope(0, 1, 0, 1), Transparent = true }
+            Viewport = new Viewport { Width = 8, Height = 8, Extent = new Envelope(0, 1, 0, 1) }
         };
         await using var stream = await new RenderService(new SkiaImageRenderBackend())
             .RenderAsync(request);
@@ -418,7 +429,7 @@ public class RenderServiceTests
         {
             Selections = [selection],
             Zoom = new Zoom(scale, ZoomUnits.Scale),
-            Viewport = new Viewport { Width = 4, Height = 4, Extent = new Envelope(0, 1, 0, 1), Transparent = true }
+            Viewport = new Viewport { Width = 4, Height = 4, Extent = new Envelope(0, 1, 0, 1) }
         };
         await using var stream = await new RenderService(new SkiaImageRenderBackend())
             .RenderAsync(request);
@@ -440,11 +451,30 @@ public class RenderServiceTests
         var request = CreateRequest(CancellationToken.None) with
         {
             Selections = [selection], Zoom = new Zoom(scale, ZoomUnits.Scale),
-            Viewport = new Viewport { Width = 4, Height = 4, Extent = new Envelope(0, 1, 0, 1), Transparent = true }
+            Viewport = new Viewport { Width = 4, Height = 4, Extent = new Envelope(0, 1, 0, 1) }
         };
         await using var stream = await new RenderService(new SkiaImageRenderBackend())
             .RenderAsync(request);
         Assert.Equal(expectedReads, provider.OpenCount);
+    }
+
+    /// <summary>图层范围单位不匹配时报告错误，并且不打开数据源。</summary>
+    /// <returns>异步渲染验证任务。</returns>
+    [Fact]
+    public async Task LayerVisibleLimitRejectsMismatchedUnits()
+    {
+        var selection = CreateSolidLayer("limited", 255, 0,
+            new VisibleLimit(VisibleLimitUnits.Scale, 1000, 2000));
+        var provider = Assert.IsType<SolidProvider>(selection.Layer.SourceProvider);
+        var request = CreateRequest(CancellationToken.None) with
+        {
+            Selections = [selection],
+            Zoom = new Zoom(1, ZoomUnits.Matrix),
+            Viewport = new Viewport { Width = 4, Height = 4, Extent = new Envelope(0, 1, 0, 1) }
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new RenderService(new SkiaImageRenderBackend()).RenderAsync(request));
+        Assert.Equal(0, provider.OpenCount);
     }
 
     /// <summary>矩阵缩放按视口分辨率选择源网格，不能把输出矩阵级别当成源比例尺。</summary>
@@ -610,21 +640,19 @@ public class RenderServiceTests
     private static RenderRequest CreateRequest(CancellationToken cancellationToken)
     {
         return new RenderRequest(
-            ImmutableArray<ZServer.Runtime.RuntimeLayerSelection>.Empty,
+            ImmutableArray<RuntimeLayerSelection>.Empty,
             1,
             new Viewport
             {
                 Width = 32,
                 Height = 32,
-                Extent = new NetTopologySuite.Geometries.Envelope(0, 1, 0, 1)
+                Extent = new Envelope(0, 1, 0, 1)
             },
             4326,
             new Zoom(1, ZoomUnits.Matrix),
             ImageFormats.Png,
             true,
             "#000000",
-            1,
-            ImmutableDictionary<string, object>.Empty,
             cancellationToken);
     }
 
@@ -634,6 +662,7 @@ public class RenderServiceTests
         public int TargetsCreated { get; private set; }
         public int TargetsDisposed { get; private set; }
         public bool ReturnEmpty { get; init; }
+        public bool ReturnNonSeekable { get; init; }
         public bool ReturnNullTarget { get; init; }
         public Action OnEncode { get; init; }
         public Stream LastOutput { get; private set; }
@@ -653,6 +682,7 @@ public class RenderServiceTests
             return new FakeTarget(() => TargetsDisposed++, () =>
             {
                 LastOutput = ReturnEmpty ? new MemoryStream() :
+                    ReturnNonSeekable ? new NonSeekableStream(System.Text.Encoding.UTF8.GetBytes("encoded")) :
                     new MemoryStream(System.Text.Encoding.UTF8.GetBytes("encoded"));
                 OnEncode?.Invoke();
                 return LastOutput;
@@ -669,17 +699,64 @@ public class RenderServiceTests
         }
     }
 
-    private sealed class FakeTarget(System.Action disposed, Func<Stream> encode) : IRenderTarget
+    private sealed class NonSeekableStream : Stream
     {
-        public void Draw(NetTopologySuite.Geometries.Geometry geometry, ZMap.Style.Symbolizer symbolizer,
-            ZMap.Style.ExpressionContext context, CancellationToken cancellationToken)
+        private readonly MemoryStream _inner;
+        private int _disposed;
+
+        public NonSeekableStream(byte[] bytes) => _inner = new MemoryStream(bytes);
+
+        public override bool CanRead => Volatile.Read(ref _disposed) == 0;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            _inner.ReadAsync(buffer, cancellationToken);
+
+        public override void Flush()
         {
         }
 
-        public void DrawRaster(NetTopologySuite.Geometries.Envelope extent,
-            NetTopologySuite.Geometries.Envelope geometry, ZMap.Source.ImageData image,
-            ZMap.Style.RasterSymbolizer symbolizer, ZMap.Style.ExpressionContext context,
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                _inner.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class FakeTarget(Action disposed, Func<Stream> encode) : IRenderTarget
+    {
+        public void Draw(Geometry geometry, EvaluatedSymbolizer symbolizer,
             CancellationToken cancellationToken)
+        {
+        }
+
+        public void DrawRaster(Envelope extent,
+            Envelope geometry, ImageData image,
+            EvaluatedRasterSymbolizer symbolizer,
+            CancellationToken cancellationToken)
+        {
+        }
+
+        public void DrawProjectedRaster(Envelope sourceExtent,
+            ProjNet.CoordinateSystems.CoordinateSystem sourceCrs,
+            ProjNet.CoordinateSystems.CoordinateSystem targetCrs, ImageData image,
+            EvaluatedRasterSymbolizer symbolizer, CancellationToken cancellationToken)
         {
         }
 

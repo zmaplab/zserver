@@ -17,12 +17,16 @@ public static class ParameterValidator
     /// <param name="format">输出格式。</param>
     /// <param name="styles">与目标一一对应的样式列表；可省略。</param>
     /// <param name="filter">与目标一一对应的请求过滤列表；可省略。</param>
+    /// <param name="version"></param>
     /// <returns>可用参数或协议错误。</returns>
     public static ValidateResult VerifyAndBuildWmsGetMapArguments(
         string layers,
         string srs, string bbox,
-        int width, int height, string format, string styles, string filter)
+        int width, int height, string format, string styles, string filter,
+        string version = WmsVersion.V111)
     {
+        if (!WmsVersion.TryNormalize(version, out var normalizedVersion))
+            return new ValidateResult(null, "InvalidVersion", "The requested WMS version is not supported.");
         if (string.IsNullOrWhiteSpace(layers))
         {
             return new ValidateResult(null, "LayerNotDefined", "No layers have been requested");
@@ -69,8 +73,7 @@ public static class ParameterValidator
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box has zero area: {bbox}");
         }
 
-        if (width <= 0 || height <= 0 || width > MaxMapWidth || height > MaxMapHeight ||
-            (long)width * height > RenderLimits.MaxPixels)
+        if (!RenderLimits.IsValidSize(width, height))
         {
             return new ValidateResult(
                 null, "MissingOrInvalidParameter",
@@ -117,7 +120,9 @@ public static class ParameterValidator
             return new ValidateResult(null, "StyleDefinedError", "style count not match layer count");
         }
 
-        var envelope = new Envelope(x1, x2, y1, y2);
+        var envelope = WmsVersion.Is130(normalizedVersion) && srid == 4326
+            ? new Envelope(y1, y2, x1, x2)
+            : new Envelope(x1, x2, y1, y2);
         return new ValidateResult(new RequestParameters(envelope, srid, list, styleList, filterList), null, null);
     }
 
@@ -133,12 +138,15 @@ public static class ParameterValidator
     /// <param name="styles">与目标一一对应的样式列表；可省略。</param>
     /// <param name="filter">与目标一一对应的请求过滤列表；可省略。</param>
     /// <param name="infoFormat">请求的响应格式；省略时按 application/json 处理。</param>
+    /// <param name="version"></param>
     /// <returns>可用的查询参数或协议错误。</returns>
     public static ValidateResult VerifyAndBuildWmsGetFeatureInfoArguments(
         string layers, string srs, string bbox,
         int width, int height, double x, double y, int featureCount, string styles = null, string filter = null,
-        string infoFormat = null)
+        string infoFormat = null, string version = WmsVersion.V111)
     {
+        if (!WmsVersion.TryNormalize(version, out var normalizedVersion))
+            return new ValidateResult(null, "InvalidVersion", "The requested WMS version is not supported.");
         if (string.IsNullOrEmpty(layers))
         {
             return new ValidateResult(null, "LayerNotDefined", "No layers have been requested");
@@ -180,8 +188,7 @@ public static class ParameterValidator
             return new ValidateResult(null, "InvalidBBox", $"The request bounding box has zero area: {bbox}");
         }
 
-        if (width <= 0 || height <= 0 || width > MaxMapWidth || height > MaxMapHeight ||
-            (long)width * height > RenderLimits.MaxPixels)
+        if (!RenderLimits.IsValidSize(width, height))
         {
             return new ValidateResult(null, "MissingOrInvalidParameter",
                 $"Requested map size is invalid or exceeds the limit. WIDTH must be between 1 and {MaxMapWidth}, " +
@@ -251,7 +258,9 @@ public static class ParameterValidator
             return new ValidateResult(null, "StyleDefinedError", "style count not match layer count");
         }
 
-        var envelope = new Envelope(x1, x2, y1, y2);
+        var envelope = WmsVersion.Is130(normalizedVersion) && srid == 4326
+            ? new Envelope(y1, y2, x1, x2)
+            : new Envelope(x1, x2, y1, y2);
         return new ValidateResult(new RequestParameters(envelope, srid, list, styleList, filterList), null, null);
     }
 
@@ -277,8 +286,8 @@ public static class ParameterValidator
 
         // 样式与原始目标一一对应，空项表示该目标使用默认样式。
         return value.Contains(';')
-            ? value.Split(';', StringSplitOptions.None)
-            : value.Split(',', StringSplitOptions.None);
+            ? value.Split(';')
+            : value.Split(',');
     }
 
     private static string[] SplitFilters(string value)
@@ -289,6 +298,6 @@ public static class ParameterValidator
         }
 
         // JSON 过滤器自身包含逗号，因此仅使用分号分隔多目标过滤。
-        return value.Split(';', StringSplitOptions.None);
+        return value.Split(';');
     }
 }

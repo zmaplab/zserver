@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Immutable;
 using ZMap.Model;
 
@@ -13,7 +12,7 @@ namespace ZMap.Source;
 /// <param name="MaxFeatures">最大要素数；为 null 表示不限制。</param>
 /// <param name="OrderBy">排序表达式；Provider 不支持时发布期已拒绝。</param>
 /// <param name="Timeout">读取超时；为 null 表示使用 Provider 默认值。</param>
-/// <param name="LegacyFixedFilter">已在候选阶段由 Provider 验证的旧固定过滤；不得被请求覆盖。</param>
+/// <param name="FixedFilter">已在候选阶段由 Provider 验证的固定过滤；不得被请求覆盖。</param>
 /// <remarks>
 /// 请求对象不可变；Reader 只能在自身状态中保存参数，不得写回数据源定义或共享对象。
 /// </remarks>
@@ -24,22 +23,8 @@ public sealed record VectorReadRequest(
     int? MaxFeatures,
     string OrderBy,
     TimeSpan? Timeout,
-    string LegacyFixedFilter = null)
-{
-    /// <summary>
-    /// 创建带默认字段/数量/排序的读取请求。
-    /// </summary>
-    /// <param name="extent">读取范围。</param>
-    /// <param name="filter">请求过滤。</param>
-    /// <param name="maxFeatures">最大要素数。</param>
-    /// <param name="timeout">读取超时。</param>
-    /// <returns>字段与排序为空的请求。</returns>
-    public static VectorReadRequest Create(ModelExtent extent, string filter = null, int? maxFeatures = null,
-        TimeSpan? timeout = null)
-    {
-        return new VectorReadRequest(extent, filter, ImmutableArray<string>.Empty, maxFeatures, null, timeout);
-    }
-}
+    string FixedFilter = null,
+    ImmutableArray<string> AllowedFilterFields = default);
 
 /// <summary>
 /// 栅格读取请求。

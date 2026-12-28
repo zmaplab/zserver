@@ -18,8 +18,8 @@ public class SymbolStyleTests : BaseTests
 
         var style = new MarkerSymbolizer
         {
-            Uri = CSharpExpressionV2.Create<string>("file://108.png"),
-            Size = CSharpExpressionV2.Create<int?>("30")
+            Uri = CSharpExpression.Create<string>("file://108.png"),
+            Size = CSharpExpression.Create<int?>("30")
         };
 
         var width = 512;

@@ -3,14 +3,16 @@
     <Import Project="../../package.props" />
     <Import Project="../../version.props" />
     <ItemGroup>
+        <PackageReference Include="Dapper" Version="2.1.100" />
         <PackageReference Include="Microsoft.Orleans.Server" Version="10.4.2" />
         <PackageReference Include="Microsoft.Orleans.Clustering.AdoNet" Version="10.4.2" />
-        <PackageReference Include="Microsoft.Orleans.Reminders.AdoNet" Version="10.4.2" />
         <PackageReference Include="Microsoft.Orleans.Persistence.AdoNet" Version="10.4.2" />
+        <PackageReference Include="Microsoft.Orleans.Reminders.AdoNet" Version="10.4.2" />
         <PackageReference Include="Microsoft.Orleans.Dashboard" Version="10.4.2" />
     </ItemGroup>
     <ItemGroup>
       <ProjectReference Include="..\ZMap\ZMap.csproj" />
-      <ProjectReference Include="..\ZServer.Grains\ZServer.Grains.csproj" />
+      <!-- Silo 组合需要加载 Grain 实现，但不应把 Grain 类型暴露给 API 等宿主的编译依赖。 -->
+      <ProjectReference Include="..\ZServer.Grains\ZServer.Grains.csproj" PrivateAssets="all" />
     </ItemGroup>
 </Project>

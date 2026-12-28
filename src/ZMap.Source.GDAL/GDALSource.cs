@@ -25,7 +25,6 @@ namespace ZMap.Source.GDAL
         public SourceFilePolicy FilePolicy { get; set; }
         private sealed class DatasetPool
         {
-            internal readonly SnapshotFileSet Files;
             internal readonly ResourceCache<string, Dataset> Cache = new(
                 32,
                 TimeSpan.FromMinutes(5),
@@ -34,25 +33,15 @@ namespace ZMap.Source.GDAL
                     : StringComparer.Ordinal,
                 protectActiveResources: true);
             private int _references = 1;
-            internal DatasetPool(string file)
+            internal DatasetPool()
             {
-                try
-                {
-                    Files = SnapshotFileSet.Create(file, [], [".prj"], [".aux.xml", ".ovr", ".msk"]);
-                }
-                catch
-                {
-                    Cache.Dispose();
-                    throw;
-                }
             }
             internal void AddReference() => Interlocked.Increment(ref _references);
             internal void Release()
             {
                 if (Interlocked.Decrement(ref _references) == 0)
                 {
-                    try { Cache.Dispose(); }
-                    finally { Files.Dispose(); }
+                    Cache.Dispose();
                 }
             }
         }
@@ -73,7 +62,7 @@ namespace ZMap.Source.GDAL
         /// </summary>
         /// <param name="file"></param>
         /// <exception cref="ArgumentException"></exception>
-        public GDALSource(string file) : this(file, null, new DatasetPool(file))
+        public GDALSource(string file) : this(file, null, new DatasetPool())
         {
         }
 
@@ -92,7 +81,7 @@ namespace ZMap.Source.GDAL
 
                 Type = Path.GetExtension(file);
 
-                using var datasetLease = _pool.Cache.Acquire(_pool.Files.File, f =>
+                using var datasetLease = _pool.Cache.Acquire(File, f =>
                 {
                     var dataset = Gdal.Open(f, Access.GA_ReadOnly);
                     if (dataset == null)
@@ -207,7 +196,7 @@ namespace ZMap.Source.GDAL
             if (xSize <= 0 || ySize <= 0) return Task.FromResult<ImageData>(null);
 
             using var datasetLease = _pool.Cache.Acquire(
-                _pool.Files.File,
+                File,
                 static filePath => Gdal.Open(filePath, Access.GA_ReadOnly)
                     ?? throw new InvalidOperationException($"无法打开栅格文件 {filePath}"));
             var ds = datasetLease.Resource;

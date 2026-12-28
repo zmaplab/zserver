@@ -1,12 +1,56 @@
-# ZServer - Configuration and Runtime
+# ZServer - Server Runtime and Host Adapters
 
-The server builds and publishes immutable runtime snapshots from configuration. Protocol services and rendering use a leased snapshot for each request.
+`ZServer` contains server-specific application services, ports and infrastructure adapters in one assembly. It depends on `ZMap`, `ZMap.Configuration` and `ZMap.Engine`, but never directly references concrete source providers or image renderers.
 
-- `Model/ConfigurationModelStore.cs` constructs configuration models.
-- `Store/SourceCatalogStore.cs`, `GridSetStore.cs` and `StyleRuleStore.cs` load sources, grid sets and styles.
-- `Runtime/` contains snapshot publication, layer selection and WMS/WMTS services.
-- `Rendering/RenderService.cs` reads source Readers and draws through the image backend.
-- `RefreshConfigService.cs` fingerprints configuration and publishes validated candidates.
-- `ServiceCollectionExtensions.cs` registers server services.
+## Logical Layers
+
+The folder layout separates responsibilities inside `ZServer`. Existing public namespaces are intentionally kept stable while the layers are extracted, so hosts and Orleans grain contracts do not churn; new code must follow the folder boundary rather than relying on namespace alone.
+
+```
+ZServer/
+├── Application/
+│   ├── Wms/             # RuntimeWmsRenderService
+│   ├── Wmts/            # RuntimeWmtsRenderService
+│   ├── FeatureInfo/     # RuntimeWmsFeatureInfoService
+│   └── Common/          # RuntimePermissionQuery, RuntimeLayerSelectionExecutor, RuntimeRenderPreparation, RuntimeRenderFailure
+├── Protocol/
+│   ├── Requests/        # Strong typed internal request envelopes
+│   └── Compatibility/   # Orleans string/dictionary adapters and protocol defaults
+├── Abstractions/        # ITileCache, tile cache contracts, IJsonStoreProvider, IConfigurationCoordinator, IRuntimeSnapshotFactory, ISourceProviderFactory
+├── Configuration/
+│   ├── Refresh/         # RefreshConfigService, ConfigurationRefreshCoordinator, ConfigurationInputLoader, ConfigurationFingerprintService, ConfigurationCandidateBuilder, SourceFileManifest, SldFileCapture
+│   └── Publication/     # RuntimeSnapshotFactory, RuntimeSnapshotDefinitionFactory (ConfigurationModel -> Engine-facing runtime contracts)
+├── Caching/             # FileTileCache, TileCacheCleanupService
+├── Store/               # FileJsonStoreProvider, SocoStoreProvider, StoreConfigOptions
+├── Permission/          # PermissionService, PermissionOptions
+├── Infrastructure/
+│   ├── Secrets/         # EnvironmentSecretResolver
+│   └── Remote/          # SourceRemoteClient
+└── Root host/composition: ServiceCollectionExtensions, ZServerBuilder, ServerOptions, EnvironmentVariables, PreloadService
+```
+
+## Dependency Rules
+
+- **Application** may depend on `Abstractions`, `Protocol`, `ZMap.Engine` and core ZMap contracts only; it must consume infrastructure through ports (for example `ITileCache`, `IPermissionService`, `IRuntimeSnapshotManager`) and never instantiate concrete infrastructure implementations.
+- **Protocol** contains request/compatibility adapters only and must not depend on application or infrastructure layers.
+- **Configuration** owns candidate loading, fingerprinting, snapshot publication and recovery; it consumes ports and `ZMap.Configuration` builders without constructing concrete source providers or caches.
+- **Infrastructure** implements the abstractions and may depend on external libraries (file I/O, HTTP, Mongo/Newtonsoft, permission HTTP) but must not depend on application services.
+- **Root composition** (`ServiceCollectionExtensions`, `ZServerBuilder`, host initializers) is the only place that binds concrete infrastructure to ports for API and SiloHost.
+
+## Current Component Notes
+
+- `../ZMap.Configuration/` contains reusable configuration parsing, legacy JSON/SLD migration, source catalog, style/layer graph and grid set builders; it builds `ZMap.Configuration.ConfigurationModel` now owned by the core ZMap assembly.
+- `../ZMap.Engine/` contains immutable runtime snapshots, `IRuntimeSnapshotManager`/`RuntimeSnapshots` (version, leases and atomic publication only), `RuntimeSnapshotBuilder`, layer selection/authorization, `RenderService`, reusable `Query/` spatial feature query services and pure WMS/WMTS capability builders. `RenderService` layers always match rules, check visibility/scale/geometry applicability, evaluate expressions and construct `EvaluatedSymbolizer` values in Engine before calling `IRenderTarget`; backends only draw evaluated parameters and encode images (Skia renders through `SkiaEvaluatedDrawer`; legacy raw-style Skia types remain compatibility-only). Pattern/marker image resources use process-global bounded caches after path-policy validation. Engine depends only on the core ZMap model (`ConfigurationModel` no longer requires `ZMap.Configuration`), and runtime request preparation uses snapshot properties such as `RuntimeSnapshot.StyleResourcePolicy` directly. ZServer consumes only public Engine contracts: `RuntimeSnapshot.GetGridSets`/`TryGetGridSet` and `RuntimeGridSet` expose read-only grid metadata and tile envelopes, `RuntimeLayerQueryService.SelectTargetsAsync` accepts public `RuntimeLayerTarget` records, and production projects do not rely on `InternalsVisibleTo`.
+- `Application/` adapters accept strong typed requests, acquire snapshot leases, enforce permissions, call `RenderService` and invoke capability builders; WMS and WMTS capabilities share `RuntimeLayerQueryService.GetPublishedTargetsAsync`. `RuntimePermissionQuery`, `RuntimeLayerSelectionExecutor` and `RuntimeRenderPreparation` own shared permission query wiring, target selection/error mapping, snapshot/format preparation, render request creation and failure conversion; WMS/WMTS keep protocol-specific validation, scale resolution and tile matrix conversion. Render selection expands targets/groups, collects deduplicated resource/group/layer authorization IDs, executes one cancellation-aware batch authorization (chunked at 256 by `PermissionService`), validates all targets/parents/members, and only then binds styles and filters; authorization always precedes WMTS cache access. `RuntimeWmsFeatureInfoService` keeps WMS parameter validation, layer selection and result mapping, delegating pixel envelope conversion, source SRID transforms, vector reads, field projection and feature limits to `ZMap.Engine.Query.FeatureQueryService`; `VectorLayerRenderer` shares `VectorReadRequestFactory` with feature queries. `RuntimeWmtsRenderService.TryGetCachedTileAsync` reuses the same preparation/auth path for the API-local cache shortcut, while `TileDispatcher` streams hits without Orleans and writes successful Grain responses back to its local cache.
+- `Protocol/` contains strong typed internal request records (`WmsGetMapRequest`, `WmsFeatureInfoRequest`, `WmtsGetTileRequest`, `CapabilitiesRequest`) and compatibility adapters for the stable Orleans string/dictionary contracts.
+- `Configuration/Refresh/RefreshConfigService.cs` only owns the background refresh loop, failure logging and the compatibility `RefreshAsync` facade; its constructor resolves dependencies once and wires the refresh pipeline. `ConfigurationRefreshCoordinator` orchestrates input loading, fingerprinting, candidate preparation, cluster publication/consumption and local snapshot/application-status updates; `ConfigurationInputLoader` reads the configuration provider/SLD batch and delegates all configuration semantics to ZMap.Configuration's `ConfigurationNormalizer` (producing `NormalizedConfiguration`); `ConfigurationFingerprintService` hashes config JSON/SLD and normalized file dependencies with `SourceFileManifest` (periodic full verification configured by `SourceFileFullVerificationIntervalMinutes`); `ConfigurationCandidateBuilder` builds snapshots through `IRuntimeSnapshotFactory` and delegates partial source recovery to ZMap.Configuration's `PartialConfigurationRecovery`. ZServer decides when to refresh, whether to retry/fail and when to publish; ZMap.Configuration decides what configuration means (sources, file policy, dependencies and recovery rules). Snapshot publication remains behind `IRuntimeSnapshotManager`.
+- In cluster mode, `IConfigurationCoordinator` elects one configuration manager via `IConfigurationGrain` (`TryRenewLeaseAsync`); only that node reads configuration/SLD sources. `ConfigurationGrain` persists lightweight metadata (`configuration-metadata`: version, fingerprint, manager lease) separately from version-keyed content (`configuration-payload`: JSON, SLD, previous version slot); lease renewals and unchanged fingerprint publishes write only metadata or nothing when the lease is still fresh, and manager cycles compare metadata before resending full content. The manager builds and validates its local candidate, commits the unified cluster version, and only then commits the local snapshot; if local commit fails it retains the old snapshot and exposes the committed version through `UnappliedClusterConfigurationVersion`. Other nodes first read metadata and fetch `GetPayloadAsync(version)` only when their local snapshot is not current, then build local snapshots from the version-associated payload (lease configured by `ConfigurationManagerLeaseSeconds`).
+- `Abstractions/ISourceProviderFactory.cs` defines the host provider factory port used by candidate builds and refresh fingerprinting.
+- `Abstractions/IRuntimeSnapshotFactory.cs` defines the snapshot build port; `Configuration/Publication/RuntimeSnapshotFactory.cs` converts raw JSON/SLD input into a validated `ConfigurationModel`, then `RuntimeSnapshotDefinitionFactory` converts that candidate model into Engine-facing runtime contracts (`RuntimeSourceBinding`, `RuntimeStyle`, `RuntimeLayerDefinition`, `RuntimeLayerGroupDefinition`, `RuntimeResourcePolicy`) before `RuntimeSnapshotBuilder` constructs the snapshot. The snapshot manager never sees input formats and `RuntimeSnapshot` exposes no candidate `ConfigurationModel` reference.
+- `Caching/` contains the server-side cache implementation and versioned `FileTileCache`; cache contracts (`ITileCache`, `TileCacheKey`, `TileCacheVersion`, `TileCacheExtensions`) live in `Abstractions/`. Versions are attached as `RuntimeSnapshot` resources when WMTS caching is first used and released with the last snapshot lease.
+- `Store/`, `Permission/`, `Infrastructure/Secrets/` and `Infrastructure/Remote/` contain host configuration sources (`FileJsonStoreProvider`, `SocoStoreProvider`), external permission HTTP adapter, environment `ISecretResolver` and `SourceRemoteClient` adapting `IHttpClientFactory` to `ISourceRemoteClient`.
+- `EnvironmentVariables.cs` owns host configuration values (API port, Orleans host IP and configuration lookup); environment-sensitive logging in the Postgre source is implemented locally in that source.
+- `PreloadService.cs`, `Permission/` and `ServiceCollectionExtensions.cs` provide host registration and server policies; `PermissionService.EnforceBatchAsync` sends uncached resources (capabilities and render selections) to the external permission API in bounded batches of up to 256 and caches each resource decision independently; single-resource `EnforceAsync(resource, cancellationToken)` is propagated from `RuntimePermissionQuery` all the way to the HTTP request instead of using `CancellationToken.None`. `IConfigurationGrain.GetAsync` and `IConfigurationCoordinator.GetPublishedAsync` remain obsolete one-way compatibility reads; production refresh paths are covered by architecture tests to use metadata plus versioned payload only, and `GetMetadataAsync`/`GetPayloadAsync` are abstract so no recursive fallback is possible.
+- `../ZServer.Hosting/` is the shared composition root for API and SiloHost, including source provider (PostGIS, ShapeFile, COG, WMTS) and Skia renderer registration.
 
 Keep candidate failure atomic, hold snapshot leases throughout requests, and release readers and snapshot resources on success, failure and cancellation. Protocol authorization must precede cache access.

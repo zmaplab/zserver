@@ -11,7 +11,7 @@ public class LiteralType : ExpressionType
 
     public override object Accept(IExpressionVisitor visitor, object extraData)
     {
-        visitor.Push(CSharpExpressionV2.Create<string>(Value));
+        visitor.Push(CSharpExpression.Create<string>(Value));
         return null;
     }
 }

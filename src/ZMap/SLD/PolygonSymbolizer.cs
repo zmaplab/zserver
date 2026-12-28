@@ -29,12 +29,18 @@ public class PolygonSymbolizer : Symbolizer
             throw new NotSupportedException("Polygon external resources, displacement and graphics are not supported.");
         if (Fill != null)
         {
-            visitor.Push(new ZMap.Style.FillSymbolizer { MaxZoom = Defaults.MaxZoomValue });
+            visitor.Push(new FillSymbolizer
+            {
+                GeometryApplicability = GeometryApplicability.Polygon
+            });
             visitor.Visit(Fill, extraData);
         }
         if (Stroke != null)
         {
-            visitor.Push(new ZMap.Style.LineSymbolizer { MaxZoom = Defaults.MaxZoomValue });
+            visitor.Push(new ZMap.Style.LineSymbolizer
+            {
+                GeometryApplicability = GeometryApplicability.Polygon
+            });
             visitor.Visit(Stroke, extraData);
         }
         return null;

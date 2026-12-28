@@ -38,10 +38,7 @@
           "minZoom": 20,
           "maxZoom": 1000,
           "zoomUnit": "scale",
-          "label": {
-            "value": null,
-            "expression": "feature[\"name\"] "
-          },
+          "label": "{{ feature[\"name\"] }}",
           "font": [
             "Source Han Sans SC"
           ],
@@ -78,7 +75,6 @@
     "polygon": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
       "source": "zserver",
       "sourceTable": "polygon",
       "sourceGeometry": "geom",
@@ -98,7 +94,6 @@
     "polygon_3857": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
       "source": "zserver",
       "sourceTable": "polygon_3857",
       "sourceGeometry": "geom",
@@ -118,10 +113,7 @@
     "polygon_4326_shp": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
       "source": "zserver_4326_shp",
-      "sourceTable": "polygon",
-      "sourceGeometry": "geom",
       "sourceSRID": 4326,
       "buffers": [
         {
@@ -138,7 +130,6 @@
     "polygon_3857_shp": {
       "resourceGroup": "zserver",
       "services": [],
-      "extent": [],
       "source": "zserver_3857_shp",
       "sourceSRID": 3857,
       "buffers": [

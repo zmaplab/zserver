@@ -16,7 +16,7 @@ namespace ZMap.Source.GDAL;
 /// GDAL 元数据在引擎构造阶段同步读取；Provider 在构造前应用文件访问策略，
 /// 每次请求克隆原型，克隆共享 GDAL 数据集池。
 /// </remarks>
-public sealed class GdalSourceProvider : ISourceProvider, IDisposable
+public sealed class GdalSourceProvider : ISourceProvider, IFileSourceDependencies, IDisposable
 {
     private readonly Dictionary<string, GDALSource> _prototypes = new(StringComparer.Ordinal);
     private readonly object _sync = new();
@@ -31,6 +31,29 @@ public sealed class GdalSourceProvider : ISourceProvider, IDisposable
     /// 数据读取形态。
     /// </summary>
     public SourceDataKind DataKind => SourceDataKind.Raster;
+
+    /// <summary>配置存储类型。</summary>
+    public SourceStorageKind StorageKind => SourceStorageKind.File;
+
+    /// <summary>返回 GDAL 的主文件关联投影、辅助金字塔和掩膜文件。</summary>
+    /// <param name="source">文件数据源定义；不得为 null。</param>
+    /// <returns>关联文件路径。</returns>
+    public IEnumerable<string> GetDependentFiles(FileSourceDefinition source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (string.IsNullOrWhiteSpace(source.Uri))
+        {
+            return [];
+        }
+
+        return
+        [
+            Path.ChangeExtension(source.Uri, ".prj"),
+            source.Uri + ".aux.xml",
+            source.Uri + ".ovr",
+            source.Uri + ".msk"
+        ];
+    }
 
     /// <summary>
     /// 发现 GDAL 栅格的 SRID、范围与波段数。

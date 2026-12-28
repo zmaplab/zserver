@@ -5,13 +5,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Xunit;
+using ZMap.Engine.Runtime;
 using ZMap.Model;
 using ZMap.Source;
 using ZMap.Source.Postgre;
-using ZServer.Model;
-using ZServer.Runtime;
-using ZServer.Secrets;
-using ZServer.Store;
+using ZMap.Configuration;
+using ZMap.Configuration.Stores;
 
 namespace ZServer.Tests;
 
@@ -78,7 +77,7 @@ public class SourceSecurityTests
           "layers": { "left": { "source": "left" }, "right": { "source": "right" } }
         }
         """);
-        using var snapshots = new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+        using var snapshots = new TestRuntimeSnapshots(async (configurations, version, cancellationToken) =>
         {
             var store = new ConfigurationModelStore([new SimulatedPostgreProvider()], new FixedSecretResolver());
             var model = await store.BuildAsync(configurations, cancellationToken);
@@ -95,10 +94,11 @@ public class SourceSecurityTests
             for (var i = 0; i < 500; i++)
             {
                 using var lease = snapshots.Acquire();
-                var sources = lease.Snapshot.Model.Sources.Sources;
-                Assert.Equal(2, sources.Count);
-                var first = Assert.IsType<DatabaseSourceDefinition>(sources["left"]);
-                var second = Assert.IsType<DatabaseSourceDefinition>(sources["right"]);
+                Assert.Equal(2, lease.Snapshot.Layers.Count);
+                var first = Assert.IsType<DatabaseSourceDefinition>(
+                    lease.Snapshot.Layers["left"].SourceBinding.Definition);
+                var second = Assert.IsType<DatabaseSourceDefinition>(
+                    lease.Snapshot.Layers["right"].SourceBinding.Definition);
                 Assert.Equal(first.TableOrView, second.TableOrView);
             }
         });
@@ -140,7 +140,7 @@ public class SourceSecurityTests
         Assert.Equal("connectionProfiles.shared.pooling", exception.Path);
     }
 
-    /// <summary>旧图层表和坐标系覆盖只影响各自数据集，并与固定过滤组合。</summary>
+    /// <summary>图层表、坐标系和固定过滤只影响各自数据集。</summary>
     [Fact]
     public async Task LegacyLayerOverridesProduceIndependentDatasets()
     {
@@ -149,7 +149,7 @@ public class SourceSecurityTests
           "connectionProfiles": { "shared": { "provider": "postgis", "host": "localhost", "database": "maps", "username": "reader", "passwordSecretRef": "test" } },
           "sources": { "sharedSource": { "profile": "shared" } },
           "layers": {
-            "first": { "source":"sharedSource", "sourceTable":"roads", "sourceSRID":4326, "sourceWhere":"active = true", "definitionFilter":"id > 10" },
+            "first": { "source":"sharedSource", "sourceTable":"roads", "sourceSRID":4326, "sourceWhere":"active = true" },
             "second": { "source":"sharedSource", "sourceTable":"rivers", "sourceSRID":3857, "sourceWhere":"active = true" }
           }
         }
@@ -163,14 +163,14 @@ public class SourceSecurityTests
         var second = Assert.IsType<DatabaseSourceDefinition>(sources.Sources[secondLayer.DataBinding.SourceId]);
         Assert.Equal("roads", first.TableOrView);
         Assert.Equal(4326, first.SourceSrid);
-        Assert.Equal("active = true AND id > 10", firstLayer.DataBinding.LegacyFixedFilter);
+        Assert.Equal("active = true", firstLayer.DataBinding.FixedFilter);
         Assert.Equal("rivers", second.TableOrView);
         Assert.Equal(3857, second.SourceSrid);
-        Assert.Equal("active = true", secondLayer.DataBinding.LegacyFixedFilter);
+        Assert.Equal("active = true", secondLayer.DataBinding.FixedFilter);
         Assert.Same(sources.ResolveConnection(first.Id), sources.ResolveConnection(second.Id));
     }
 
-    /// <summary>无法迁移的图层过滤及未知覆盖精确报告配置位置。</summary>
+    /// <summary>配置中的请求过滤及未知覆盖精确报告配置位置。</summary>
     [Fact]
     public async Task LegacyInvalidOverridesReportLocation()
     {
@@ -212,10 +212,10 @@ public class SourceSecurityTests
         /// <inheritdoc />
         public bool SupportsSourceProperties => true;
         /// <inheritdoc />
-        public bool SupportsLegacyFixedFilter => true;
+        public bool SupportsFixedFilter => true;
         /// <inheritdoc />
-        public void ValidateLegacyFixedFilter(string filter, SourceInfo info) =>
-            _validator.ValidateLegacyFixedFilter(filter, info);
+        public void ValidateFixedFilter(string filter, SourceInfo info) =>
+            _validator.ValidateFixedFilter(filter, info);
         /// <inheritdoc />
         public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
             CancellationToken cancellationToken)

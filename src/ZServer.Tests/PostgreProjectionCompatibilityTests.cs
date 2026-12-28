@@ -31,4 +31,24 @@ public class PostgreProjectionCompatibilityTests
         Assert.Contains("kind", query);
         Assert.Contains("gid", query);
     }
+
+    /// <summary>数据库数据源 overlapOperator 传递到 PostGIS 查询条件。</summary>
+    [Fact]
+    public void ProviderPreservesConfiguredOverlapOperator()
+    {
+        using var connection = new ResolvedConnectionProfile("fixture", "postgis",
+            "Host=localhost;Database=fixture", true);
+        var context = new SourceOpenContext(connection, null, ImmutableArray<string>.Empty, null);
+        var definition = new DatabaseSourceDefinition
+        {
+            Id = "roads", Name = "roads", ConnectionProfileId = "fixture", TableOrView = "roads",
+            OverlapOperator = "ST_Intersects"
+        };
+        using var source = PostgreSourceProvider.CreateSource(definition, context, null);
+        Assert.Equal("ST_Intersects", source.OverlapOperator);
+        Assert.Contains("ST_Intersects(", source.GetBaseSql());
+        var defaultDefinition = definition with { OverlapOperator = "&&" };
+        using var defaultSource = PostgreSourceProvider.CreateSource(defaultDefinition, context, null);
+        Assert.Contains("&& ST_MakeEnvelope", defaultSource.GetBaseSql());
+    }
 }

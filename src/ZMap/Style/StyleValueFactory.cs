@@ -1,4 +1,4 @@
-using Newtonsoft.Json.Linq;
+using System.Text.Json.Serialization;
 
 namespace ZMap.Style;
 
@@ -31,7 +31,7 @@ public static class StyleValueFactory
     {
         if (string.IsNullOrWhiteSpace(script))
         {
-            return new CSharpExpressionV2<T>(null);
+            return new CSharpExpression<T>(null);
         }
 
         var body = UnwrapTemplate(script);
@@ -53,29 +53,40 @@ public static class StyleValueFactory
         return new CompiledStyleValue<T>(context => evaluator(context.Feature));
     }
 
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
     /// <summary>
-    /// 从 JSON Token 创建样式属性。普通 JSON 值作为常量，双大括号包裹的字符串作为 C# 表达式。
+    /// 从 System.Text.Json 元素创建样式属性。普通 JSON 值作为常量，双大括号包裹的字符串作为 C# 表达式。
     /// </summary>
     /// <typeparam name="T">结果类型。</typeparam>
-    /// <param name="token">配置 Token。</param>
-    /// <returns>样式属性；Token 为空时返回 null。</returns>
-    public static StyleValue<T> FromToken<T>(JToken token)
+    /// <param name="element">配置 JSON 元素。</param>
+    /// <returns>样式属性；元素未定义时返回 null。</returns>
+    public static StyleValue<T> FromJson<T>(JsonElement element)
     {
-        if (token == null)
+        if (element.ValueKind == JsonValueKind.Undefined)
         {
             return null;
         }
 
-        if (token is JValue value && value.Type == JTokenType.String)
+        if (element.ValueKind == JsonValueKind.Null)
         {
-            var text = value.Value<string>();
+            return Constant<T>(default);
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            var text = element.GetString();
             if (IsTemplate(text))
             {
                 return FromScript<T>(text);
             }
         }
 
-        return Constant(token.ToObject<T>());
+        return Constant(element.Deserialize<T>(JsonOptions));
     }
 
     /// <summary>

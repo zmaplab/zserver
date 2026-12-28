@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <Import Project="../../package.props" />
+    <Import Project="../../version.props" />
+
+    <ItemGroup>
+        <ProjectReference Include="..\ZMap.DynamicCompiler\ZMap.DynamicCompiler.csproj" />
+        <ProjectReference Include="..\ZMap.Renderer.SkiaSharp\ZMap.Renderer.SkiaSharp.csproj" />
+        <ProjectReference Include="..\ZMap.Source.CloudOptimizedGeoTIFF\ZMap.Source.CloudOptimizedGeoTIFF.csproj" />
+        <ProjectReference Include="..\ZMap.Source.Postgre\ZMap.Source.Postgre.csproj" />
+        <ProjectReference Include="..\ZMap.Source.ShapeFile\ZMap.Source.ShapeFile.csproj" />
+        <ProjectReference Include="..\ZServer\ZServer.csproj" />
+        <ProjectReference Include="..\ZMap.Configuration\ZMap.Configuration.csproj" />
+        <ProjectReference Include="..\ZMap.Source.Wmts\ZMap.Source.Wmts.csproj" />
+    </ItemGroup>
+
+</Project>

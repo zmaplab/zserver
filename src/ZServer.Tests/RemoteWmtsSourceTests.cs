@@ -8,15 +8,13 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json.Linq;
 using Xunit;
+using ZMap.Engine.Runtime;
 using ZMap.Model;
 using ZMap.Source;
-using ZMap.Source.Providers;
-using ZMap.Store;
-using ZServer.Model;
-using ZServer.Runtime;
+using ZMap.Source.Wmts;
+using ZMap.Configuration;
 using ZServer.Secrets;
 using ZServer.Store;
 
@@ -53,20 +51,20 @@ public class RemoteWmtsSourceTests
         };
         async Task<RuntimeSnapshot> Build(List<JObject> configurations, long version, CancellationToken cancellationToken)
         {
-            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver(), factory);
+            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver(), new SourceRemoteClient(factory));
             var model = await store.BuildAsync(configurations, cancellationToken);
             return new RuntimeSnapshotBuilder().Build(model, version);
         }
         async Task<ISpatialTileReader> Open(RuntimeSnapshotLease lease)
         {
-            var catalog = lease.Snapshot.Model.Sources;
-            return Assert.IsAssignableFrom<ISpatialTileReader>(await catalog.GetProvider(name).OpenAsync(
-                catalog.Sources[name], catalog.SourceInfos[name], catalog.CreateOpenContext(name), CancellationToken.None));
+            var source = lease.Snapshot.Layers[name].SourceBinding;
+            return Assert.IsAssignableFrom<ISpatialTileReader>(await source.Provider.OpenAsync(
+                source.Definition, source.Info, source.OpenContext, CancellationToken.None));
         }
         static Task<ImageData> Read(ISpatialTileReader reader) => reader.ReadAsync(
             new TileReadRequest(reader.GridSet.Name, "0", 0, 0, "image/png"), CancellationToken.None);
 
-        using var snapshots = new RuntimeSnapshots(Build);
+        using var snapshots = new TestRuntimeSnapshots(Build);
         await snapshots.PublishAsync([Config("A")]);
         using var oldLease = snapshots.Acquire();
         await using var a = await Open(oldLease);
@@ -77,7 +75,7 @@ public class RemoteWmtsSourceTests
         Assert.Equal(1, handler.TilesA);
 
         handler.ValueA = 3;
-        using var equivalentSnapshots = new RuntimeSnapshots(Build);
+        using var equivalentSnapshots = new TestRuntimeSnapshots(Build);
         await equivalentSnapshots.PublishAsync([Config("A")]);
         using var equivalentLease = equivalentSnapshots.Acquire();
         await using var equivalent = await Open(equivalentLease);
@@ -128,7 +126,7 @@ public class RemoteWmtsSourceTests
         {
             Name = name,
             AllowedEndpoints = ["http://localhost/"],
-            HttpClientFactory = new LocalFactory(client)
+            RemoteClient = new LocalFactory(client)
         };
         string folder = null;
         try
@@ -179,9 +177,38 @@ public class RemoteWmtsSourceTests
             }
             """);
         var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver(),
-            new LocalFactory(client));
+            new SourceRemoteClient(new LocalFactory(client)));
         var error = await Assert.ThrowsAsync<ModelValidationException>(() => store.BuildAsync([config]));
         Assert.True(error.Path == "sources.remote.matrixSet", $"{error.Path}: {error.Message}");
+    }
+
+    /// <summary>旧 WMTS 配置省略数据集字段时沿用 URL 中的 LAYER、STYLE、TILEMATRIXSET 和 FORMAT。</summary>
+    [Fact]
+    public async Task LegacyUrlDatasetParametersAreUsedWhenOmitted()
+    {
+        var capabilities = RegionalCapabilities
+            .Replace("<Identifier>roads</Identifier>", "<Identifier>roads</Identifier><Style><Identifier>default</Identifier></Style>",
+                StringComparison.Ordinal)
+            .Replace("<Format>image/png</Format>", "<Format>tiles</Format>", StringComparison.Ordinal);
+        var handler = new CapabilityHandler(capabilities);
+        var config = JObject.Parse("""
+            {
+              "sources":{"remote":{"provider":"wmts","url":"http://localhost/tile?service=GetTile&TILEMATRIXSET=regional&LAYER=roads&STYLE=default&FORMAT=tiles&matrix={z}&row={y}&col={x}"}},
+              "layers":{"roads":{"source":"remote"}}
+            }
+            """);
+        using var client = new HttpClient(handler);
+        var store = new ConfigurationModelStore([new WmtsSourceProvider()],
+            new EnvironmentSecretResolver(), new SourceRemoteClient(new LocalFactory(client)));
+        var model = await store.BuildAsync([config]);
+        try
+        {
+            Assert.Equal("tiles", model.Sources.SourceInfos["remote"].Format);
+        }
+        finally
+        {
+            model.Sources.Dispose();
+        }
     }
 
     /// <summary>端点档案在候选发现和打开 Reader 时均可用，无需外部服务。</summary>
@@ -200,7 +227,7 @@ public class RemoteWmtsSourceTests
             }
             """);
         var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver(),
-            new LocalFactory(client));
+            new SourceRemoteClient(new LocalFactory(client)));
         var model = await store.BuildAsync([config]);
         try
         {
@@ -230,7 +257,7 @@ public class RemoteWmtsSourceTests
             }
             """);
         var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver(),
-            new LocalFactory(client));
+            new SourceRemoteClient(new LocalFactory(client)));
         var error = await Assert.ThrowsAsync<ModelValidationException>(() => store.BuildAsync([config]));
         Assert.Equal("sources.remote.provider", error.Path);
         Assert.Equal(0, handler.Count);
@@ -499,7 +526,7 @@ public class RemoteWmtsSourceTests
         {
             Name = name,
             AllowedEndpoints = ["http://localhost/"],
-            HttpClientFactory = new LocalFactory(client),
+            RemoteClient = new LocalFactory(client),
             GridSet = new ZMap.TileGrid.GridSet { Name = "injected" }
         };
         await source.LoadAsync();
@@ -516,9 +543,9 @@ public class RemoteWmtsSourceTests
         using var client = new HttpClient(handler);
         var factory = new LocalFactory(client);
         const string url = "http://localhost/tile?dataset=A&service=GetTile&LAYER=base&STYLE=default&FORMAT=image/png&TILEMATRIXSET=gridA&matrix={0}&row={1}&col={2}";
-        using var snapshots = new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+        using var snapshots = new TestRuntimeSnapshots(async (configurations, version, cancellationToken) =>
         {
-            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver(), factory);
+            var store = new ConfigurationModelStore([new WmtsSourceProvider()], new EnvironmentSecretResolver(), new SourceRemoteClient(factory));
             var model = await store.BuildAsync(configurations, cancellationToken);
             return new RuntimeSnapshotBuilder().Build(model, version);
         });
@@ -541,12 +568,12 @@ public class RemoteWmtsSourceTests
         handler.ScaleA = 2000;
         await snapshots.PublishAsync([config]);
         using var currentLease = snapshots.Acquire();
-        var oldCatalog = oldLease.Snapshot.Model.Sources;
-        var newCatalog = currentLease.Snapshot.Model.Sources;
-        await using var old = (ISpatialTileReader)await oldCatalog.GetProvider("remote").OpenAsync(
-            oldCatalog.Sources["remote"], oldCatalog.SourceInfos["remote"], oldCatalog.CreateOpenContext("remote"), CancellationToken.None);
-        await using var current = (ISpatialTileReader)await newCatalog.GetProvider("remote").OpenAsync(
-            newCatalog.Sources["remote"], newCatalog.SourceInfos["remote"], newCatalog.CreateOpenContext("remote"), CancellationToken.None);
+        var oldSource = oldLease.Snapshot.Layers["remote"].SourceBinding;
+        var newSource = currentLease.Snapshot.Layers["remote"].SourceBinding;
+        await using var old = (ISpatialTileReader)await oldSource.Provider.OpenAsync(
+            oldSource.Definition, oldSource.Info, oldSource.OpenContext, CancellationToken.None);
+        await using var current = (ISpatialTileReader)await newSource.Provider.OpenAsync(
+            newSource.Definition, newSource.Info, newSource.OpenContext, CancellationToken.None);
         Assert.NotEqual(oldLease.Snapshot.Version, currentLease.Snapshot.Version);
         Assert.Equal(1000, old.GridSet.GridLevels["0"].ScaleDenominator);
         Assert.Equal(2000, current.GridSet.GridLevels["0"].ScaleDenominator);
@@ -601,7 +628,7 @@ public class RemoteWmtsSourceTests
         {
             Name = "race",
             AllowedEndpoints = ["http://localhost/"],
-            HttpClientFactory = new LocalFactory(client)
+            RemoteClient = new LocalFactory(client)
         };
         await source.LoadAsync();
         var first = source.GetImageAsync("0", 0, 0);
@@ -625,9 +652,15 @@ public class RemoteWmtsSourceTests
         Assert.IsType<RemoteWmtsSource>(reader.GetType().GetField("_source", BindingFlags.Instance | BindingFlags.NonPublic)
             ?.GetValue(reader));
 
-    private sealed class LocalFactory(HttpClient client) : IHttpClientFactory
+    private sealed class LocalFactory(HttpClient client) : IHttpClientFactory, ISourceRemoteClient
     {
         public HttpClient CreateClient(string name) => client;
+
+        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            HttpCompletionOption completionOption, CancellationToken cancellationToken)
+        {
+            return client.SendAsync(request, completionOption, cancellationToken);
+        }
     }
 
     private sealed class DatasetHandler : HttpMessageHandler

@@ -154,19 +154,20 @@ conf/
 
 ## 4. Orleans Cluster Tables
 
-When running in cluster mode, ZServer requires a PostgreSQL database for Orleans cluster membership management. This database is managed entirely by the Orleans framework — no ZServer-specific migration is needed.
+When running in cluster mode, ZServer requires a PostgreSQL database for Orleans cluster membership management and persisted cluster configuration. The repository's idempotent `Npgsql.sql` script creates the Orleans tables and queries; rerun it when upgrading an existing cluster database to apply missing query migrations such as `DeleteStorageKey`.
 
 ### 4.1 Orleans-System Tables
 
-The Orleans ADO.NET provider creates the following tables in the specified database:
+The Orleans ADO.NET providers use the following tables in the specified database:
 
 | Table | Purpose | Managed By |
 |-------|---------|------------|
 | `OrleansMembershipTable` | Tracks silo cluster membership (active silos, heartbeats, roles) | Orleans |
 | `OrleansMembershipVersionTable` | Monotonically increasing version counter for membership changes | Orleans |
 | `OrleansRemindersTable` | (Optional) Stores reminder state for Orleans grains | Orleans |
+| `OrleansStorage` | Stores `ConfigurationGrain` metadata (`configuration-metadata`) separately from version-keyed payload content (`configuration-payload`) through the named `ConfigurationStorage` provider | ZServer / Orleans ADO.NET persistence |
 
-These tables are created automatically by Orleans when using `UseAdoNetClustering()` with the PostgreSQL invariant.
+These tables and `OrleansQuery` entries are created by executing `Npgsql.sql` against the cluster database.
 
 ### 4.2 Connection String Configuration
 
@@ -192,7 +193,7 @@ ZSERVER_Orleans__ConnectionString="Host=db;Database=orleans;Username=zserver;Pas
 |----------|-----------|
 | **PostgreSQL for clustering** | Preferred for production environments with familiar tooling |
 | **ADO.NET provider** | Allows using any supported database (PostgreSQL, SQL Server, MySQL) without code changes |
-| **Non-persistent grains** | Tile grains do not persist state — they re-render on activation. Only the membership table is needed. |
+| **Selective grain persistence** | Only `ConfigurationGrain` persists state through `ConfigurationStorage`; tile grains remain stateless and re-render on activation. |
 | **Separate cluster database** | Recommended to use a separate database from the spatial data to avoid connection contention |
 
 ---

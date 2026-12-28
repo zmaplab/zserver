@@ -8,13 +8,12 @@ using NetTopologySuite.Geometries;
 using Newtonsoft.Json.Linq;
 using Npgsql;
 using Xunit;
+using ZMap.Engine.Runtime;
 using ZMap.Infrastructure;
 using ZMap.Model;
 using ZMap.Source;
 using ZMap.Source.Postgre;
-using ZServer.Model;
-using ZServer.Runtime;
-using ZServer.Secrets;
+using ZMap.Configuration;
 
 namespace ZServer.Tests;
 
@@ -86,9 +85,9 @@ public class PostgreSnapshotLifetimeTests
         var info = new SourceInfo { Fields = ImmutableArray.Create(
             new SourceField { Name = "Status", Type = "text", Readable = true },
             new SourceField { Name = "status", Type = "text", Readable = true }) };
-        provider.ValidateLegacyFixedFilter("STATUS = 'open'", info);
+        provider.ValidateFixedFilter("STATUS = 'open'", info);
         info = info with { Fields = [new SourceField { Name = "Status", Type = "text", Readable = true }] };
-        Assert.Throws<DatasetValidationException>(() => provider.ValidateLegacyFixedFilter("status = 'open'", info));
+        Assert.Throws<DatasetValidationException>(() => provider.ValidateFixedFilter("status = 'open'", info));
     }
 
     /// <summary>旧批量和运行时共享列权限规则，并保留批次索引及固定过滤优先级。</summary>
@@ -120,6 +119,48 @@ public class PostgreSnapshotLifetimeTests
         fields["name"] = ("text", true);
         source.ValidateDatasetFields(fields, 3, validateFixedFilter: true);
         source.ValidateDatasetFields(fields, 0, validateFixedFilter: false);
+    }
+
+    /// <summary>同一 Provider 下不同数据集共享连接池作用域，Provider 与克隆各自持有引用。</summary>
+    [Fact]
+    public void ProviderSharesPoolAcrossSourcesAndReleasesAfterLastOwner()
+    {
+        const string connection = "Host=127.0.0.1;Port=1;Database=maps;Username=reader;Timeout=1";
+        using var provider = new PostgreSourceProvider();
+        var providerPools = (PostgreSource.SharedPools)typeof(PostgreSourceProvider)
+            .GetField("_pools", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(provider)!;
+        using var resolved = new ResolvedConnectionProfile("fixture", "postgis", connection, false);
+        var context = new SourceOpenContext(resolved, null, ImmutableArray<string>.Empty, null);
+        var first = PostgreSourceProvider.CreateSource(new DatabaseSourceDefinition
+        {
+            Id = "roads", Name = "roads", ConnectionProfileId = "fixture", TableOrView = "roads"
+        }, context, null, providerPools);
+        var second = PostgreSourceProvider.CreateSource(new DatabaseSourceDefinition
+        {
+            Id = "buildings", Name = "buildings", ConnectionProfileId = "fixture", TableOrView = "buildings"
+        }, context, null, providerPools);
+        var sourcePools = typeof(PostgreSource)
+            .GetField("_pools", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.Same(providerPools, sourcePools.GetValue(first));
+        Assert.Same(providerPools, sourcePools.GetValue(second));
+
+        var clone = (PostgreSource)first.Clone();
+        Assert.Same(providerPools, sourcePools.GetValue(clone));
+        var cache = (ResourceCache<(string ProfileId, string ConnectionString), NpgsqlDataSource>)
+            providerPools.GetType().GetField("Cache", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(providerPools)!;
+
+        first.Dispose();
+        second.Dispose();
+        // Provider 与 clone 仍持有引用，缓存保持可用。
+        Assert.Throws<InvalidOperationException>(() =>
+            cache.Acquire(("", connection), _ => throw new InvalidOperationException("alive")));
+        provider.Dispose();
+        Assert.Throws<InvalidOperationException>(() =>
+            cache.Acquire(("", connection), _ => throw new InvalidOperationException("alive")));
+        clone.Dispose();
+        Assert.Throws<ObjectDisposedException>(() =>
+            cache.Acquire(("", connection), _ => throw new InvalidOperationException("disposed")));
     }
 
     [Fact]
@@ -169,7 +210,7 @@ public class PostgreSnapshotLifetimeTests
     [InlineData(true)]
     public async Task FixedFilterFieldValidationPreventsInvalidPublication(bool readable)
     {
-        using var snapshots = new RuntimeSnapshots(async (configurations, version, cancellationToken) =>
+        using var snapshots = new TestRuntimeSnapshots(async (configurations, version, cancellationToken) =>
         {
             var store = new ConfigurationModelStore([new SimulatedPostgreProvider(readable)],
                 new FixedSecretResolver());
@@ -215,10 +256,10 @@ public class PostgreSnapshotLifetimeTests
         /// <inheritdoc />
         public SourceDataKind DataKind => SourceDataKind.Vector;
         /// <inheritdoc />
-        public bool SupportsLegacyFixedFilter => true;
+        public bool SupportsFixedFilter => true;
         /// <inheritdoc />
-        public void ValidateLegacyFixedFilter(string filter, SourceInfo info) =>
-            _validator.ValidateLegacyFixedFilter(filter, info);
+        public void ValidateFixedFilter(string filter, SourceInfo info) =>
+            _validator.ValidateFixedFilter(filter, info);
         /// <inheritdoc />
         public Task<SourceInfo> DiscoverAsync(SourceDefinition definition, SourceOpenContext context,
             CancellationToken cancellationToken)
