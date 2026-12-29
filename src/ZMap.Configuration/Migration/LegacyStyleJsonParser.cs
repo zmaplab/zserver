@@ -168,7 +168,7 @@ internal sealed class LegacyStyleJsonParser
     /// <exception cref="NotSupportedException">常量配置无法由当前渲染器表示。</exception>
     /// <exception cref="FileNotFoundException">引用的本地样式资源不存在。</exception>
     internal static void ValidateConstantProperties(JObject section, string type,
-        SourceFilePolicy resourcePolicy = null)
+        SourceFilePolicy resourcePolicy = null, bool validateResource = true)
     {
         ArgumentNullException.ThrowIfNull(section);
         if (type is "spriteFill" or "spriteLine")
@@ -270,7 +270,7 @@ internal sealed class LegacyStyleJsonParser
         }
         var resourceName = type == "fill" ? "resource" : type == "symbol" ? "uri" : null;
         var resource = resourceName == null ? null : section[resourceName]?.Value<string>();
-        if (!string.IsNullOrWhiteSpace(resource) && !StyleValueFactory.IsTemplate(resource))
+        if (validateResource && !string.IsNullOrWhiteSpace(resource) && !StyleValueFactory.IsTemplate(resource))
         {
             if (!Uri.TryCreate(resource, UriKind.Absolute, out var uri))
                 throw new ArgumentException("Invalid resource URI.");
@@ -289,7 +289,14 @@ internal sealed class LegacyStyleJsonParser
         }
     }
 
-    private static void ValidateStyleProperties(JObject section, string type)
+    internal static void ValidateStyleProperties(JObject section, string type)
+    {
+        var unsupported = FindUnsupportedStyleProperty(section, type);
+        if (unsupported != null)
+            throw new NotSupportedException($"Unsupported property '{unsupported.Name}' for style type '{type}'.");
+    }
+
+    internal static JProperty FindUnsupportedStyleProperty(JObject section, string type)
     {
         var specific = type switch
         {
@@ -306,9 +313,7 @@ internal sealed class LegacyStyleJsonParser
             ("type minZoom maxZoom zoomUnit filter geometryApplicability " + specific)
                 .Split(' ', StringSplitOptions.RemoveEmptyEntries),
             StringComparer.Ordinal);
-        var unsupported = section.Properties().FirstOrDefault(property => !allowed.Contains(property.Name));
-        if (unsupported != null)
-            throw new NotSupportedException($"Unsupported property '{unsupported.Name}' for style type '{type}'.");
+        return section.Properties().FirstOrDefault(property => !allowed.Contains(property.Name));
     }
 
     private static GeometryApplicability? ParseGeometryApplicability(JToken token)
